@@ -351,7 +351,7 @@ class Importer:
         self._expand_whole_cohort_pe_groups(courses)
         impossible, wanted = ([], [])
         if self.desires_file is not None:
-            desires_df = pd.read_excel(self.desires_file)
+            desires_df = self._load_desires_dataframe()
             impossible, wanted = self._parse_teachers_desires(desires_df)
         self._pe_slots = self._parse_pe_slots()
         fixed = self._generate_fixed_schedules(courses)
@@ -2668,11 +2668,168 @@ class Importer:
                 instance["same_room_as_course_id"] = lecture["id"]
                 instance["same_room_as_instance_ids"] = list(instance_ids)
 
+    def _desires_column(self, df: pd.DataFrame, *names: str) -> str | None:
+        columns = {str(column): column for column in df.columns}
+        for name in names:
+            if name in columns:
+                return columns[name]
+        lowered = {str(column).casefold(): column for column in df.columns}
+        for name in names:
+            hit = lowered.get(name.casefold())
+            if hit is not None:
+                return hit
+        return None
+
+    def _desires_value(self, row: pd.Series, *names: str) -> object:
+        for name in names:
+            if name in row.index:
+                return row.get(name)
+        lowered = {str(index).casefold(): index for index in row.index}
+        for name in names:
+            key = lowered.get(name.casefold())
+            if key is not None:
+                return row.get(key)
+        return None
+
+    def _coalesce_desires_column(
+            self, df: pd.DataFrame, canonical: str, *aliases: str) -> pd.DataFrame:
+        """Свести алиасы к одному каноническому имени без потери значений."""
+        found = self._desires_column(df, canonical, *aliases)
+        if found is None:
+            return df
+        found_name = str(found)
+        if found_name == canonical:
+            return df
+        if canonical in df.columns:
+            df[canonical] = df[canonical].where(df[canonical].notna(), df[found_name])
+            df = df.drop(columns=[found_name])
+        else:
+            df = df.rename(columns={found_name: canonical})
+        return df
+
+    def _normalize_desires_dataframe(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Привести новый шаблон / старый table3 к одним именам колонок."""
+        if df is None or df.empty:
+            return df
+        df = df.copy()
+        mapping = {
+            "Какую дисциплину вы ведете?": ("Дисциплина",),
+            "Тип дисциплины": ("Тип занятия",),
+            "Укажите группы, у которых вы ведете эту дисциплину": ("Группы",),
+            "Аудитория": ("Закреплённая аудитория",),
+            "Вместимость": ("Мин. вместимость",),
+            "Другие комментарии": (
+                "Текст для диспетчера (программа НЕ читает)",
+            ),
+        }
+        for canonical, aliases in mapping.items():
+            df = self._coalesce_desires_column(df, canonical, *aliases)
+
+        equipment_alias = {
+            "Доска любая": "Что должно быть в аудитории / Любая доска",
+            "Доска меловая": "Что должно быть в аудитории / Меловая доска",
+            "Доска маркерная": "Что должно быть в аудитории / Маркерная доска",
+            "Мультимедиа-доска": "Что должно быть в аудитории / Мультимедиа доска",
+            "Экран": "Что должно быть в аудитории / Экран",
+            "Жалюзи": "Что должно быть в аудитории / Жалюзи",
+            "Акустика": "Что должно быть в аудитории / Акустическая система",
+        }
+        for short_name, long_name in equipment_alias.items():
+            if short_name not in df.columns:
+                continue
+            if long_name in df.columns:
+                df[long_name] = df[long_name].where(df[long_name].notna(), df[short_name])
+                df = df.drop(columns=[short_name])
+            else:
+                df = df.rename(columns={short_name: long_name})
+        return df
+
+    def _load_desires_dataframe(self) -> pd.DataFrame:
+        """Читать table3 или новый шаблон (Сетка_широкая + Анкета)."""
+        excel = pd.ExcelFile(self.desires_file)
+        sheet_names = list(excel.sheet_names)
+        if "Сетка_широкая" in sheet_names:
+            wide = pd.read_excel(excel, sheet_name="Сетка_широкая")
+            if "Анкета" in sheet_names:
+                anketa = pd.read_excel(excel, sheet_name="Анкета")
+                wide = self._merge_desires_anketa(wide, anketa)
+            return self._normalize_desires_dataframe(wide)
+        if "Анкета" in sheet_names:
+            # Первый лист шаблона — «Инструкция»; берём «Анкету» только если сетки нет.
+            first = pd.read_excel(excel, sheet_name="Анкета")
+            # Если это новый шаблон без слотов — слоты будут пустыми.
+            return self._normalize_desires_dataframe(first)
+        return self._normalize_desires_dataframe(pd.read_excel(excel))
+
+    def _merge_desires_anketa(
+            self, wide: pd.DataFrame, anketa: pd.DataFrame) -> pd.DataFrame:
+        if anketa is None or anketa.empty:
+            return wide
+        anketa = self._normalize_desires_dataframe(anketa.copy())
+        wide = wide.copy()
+
+        def row_key(row: pd.Series) -> tuple[str, str, str]:
+            teacher = str(self._desires_value(row, "ФИО") or "").strip().casefold()
+            discipline = str(self._desires_value(
+                row, "Какую дисциплину вы ведете?", "Дисциплина") or "").strip().casefold()
+            lesson = str(self._desires_value(
+                row, "Тип дисциплины", "Тип занятия") or "").strip().casefold()
+            if discipline == "nan":
+                discipline = ""
+            if lesson == "nan":
+                lesson = ""
+            return teacher, discipline, lesson
+
+        identity = {
+            "ФИО",
+            "Дисциплина",
+            "Тип занятия",
+            "Группы",
+            "Какую дисциплину вы ведете?",
+            "Тип дисциплины",
+            "Укажите группы, у которых вы ведете эту дисциплину",
+        }
+        extra_cols = [
+            column for column in anketa.columns
+            if str(column) not in identity
+            and "Не могу" not in str(column)
+            and "Хочу" not in str(column)
+        ]
+        index = {row_key(row): row for _, row in anketa.iterrows()}
+        for column in extra_cols:
+            if column not in wide.columns:
+                wide[column] = None
+        for position, row in wide.iterrows():
+            match = index.get(row_key(row))
+            if match is None:
+                continue
+            for column in extra_cols:
+                value = match.get(column)
+                if pd.isna(value) or str(value).strip() == "":
+                    continue
+                current = wide.at[position, column]
+                if pd.isna(current) or str(current).strip() == "":
+                    wide.at[position, column] = value
+        return wide
+
     def _parse_teachers_desires(self, df: pd.DataFrame) -> tuple[list[dict], list[dict]]:
+        df = self._normalize_desires_dataframe(df)
         slots = {(slot["day"].lower(), slot["slot_index"]): slot["id"] for slot in self._time_slots}
         cannot_cols = [c for c in df.columns if "Не могу" in str(c)]
         want_cols = [c for c in df.columns if "Хочу" in str(c)]
         room_cols = [c for c in df.columns if "Что должно быть в аудитории" in str(c)]
+
+        day_aliases = {
+            "среду": "среда",
+            "пятницу": "пятница",
+            "субботу": "суббота",
+            "понедельник": "понедельник",
+            "вторник": "вторник",
+            "четверг": "четверг",
+            "среда": "среда",
+            "пятница": "пятница",
+            "суббота": "суббота",
+        }
 
         def selected_slots(row: pd.Series, columns: list[str], prefix: str) -> list[int]:
             selected = set()
@@ -2683,7 +2840,8 @@ class Importer:
                 parts = [part.strip() for part in str(column).replace(prefix, "", 1).split("/")]
                 if len(parts) < 2:
                     continue
-                day = parts[0].replace("во ", "").replace("в ", "").strip().lower()
+                day_raw = parts[0].replace("во ", "").replace("в ", "").strip().lower()
+                day = day_aliases.get(day_raw, day_raw)
                 digits = re.search(r"\d+", parts[1])
                 if not digits:
                     continue
@@ -2697,17 +2855,23 @@ class Importer:
 
         impossible, wanted = [], []
         for _, row in df.iterrows():
-            teachers = self._split_teacher_names(row.get("ФИО"))
+            teachers = self._split_teacher_names(self._desires_value(row, "ФИО"))
             if not teachers:
                 continue
-            course = str(row.get("Какую дисциплину вы ведете?", "")).strip()
-            lesson_type = str(row.get("Тип дисциплины", "")).strip().lower()
+            course = str(self._desires_value(
+                row, "Какую дисциплину вы ведете?", "Дисциплина") or "").strip()
+            lesson_type = str(self._desires_value(
+                row, "Тип дисциплины", "Тип занятия") or "").strip().lower()
             course_name = f"{course} ({lesson_type})" if course else ""
-            raw_groups = str(row.get("Укажите группы, у которых вы ведете эту дисциплину", ""))
+            raw_groups = str(self._desires_value(
+                row,
+                "Укажите группы, у которых вы ведете эту дисциплину",
+                "Группы",
+            ) or "")
             group_ids = [group.strip() for group in raw_groups.split(",") if group.strip() and group.lower() != "nan"]
             blocked = selected_slots(row, cannot_cols, "Не могу")
             preferred = selected_slots(row, want_cols, "Хочу")
-            raw_room = row.get("Аудитория")
+            raw_room = self._desires_value(row, "Аудитория", "Закреплённая аудитория")
             fixed_room = None
             if pd.notna(raw_room) and str(raw_room).strip():
                 raw_text = re.sub(r"\s+", " ", str(raw_room).replace("\xa0", " ")).strip()
@@ -2719,7 +2883,7 @@ class Importer:
                     self._warnings.append(
                         f"Анкета: аудитория {raw_text!r} отсутствует в справочнике; "
                         f"fixed_room сохранён как есть")
-            raw_type = row.get("Вид аудитории")
+            raw_type = self._desires_value(row, "Вид аудитории")
             if pd.isna(raw_type) or str(raw_type).strip().lower() in {
                     "", "nan", "без разницы", "любая", "нет"}:
                 room_type = None
@@ -2737,20 +2901,25 @@ class Importer:
                     self._warnings.append(
                         f"Анкета: неизвестное требование к аудитории {label!r}")
                 self._add_requirement(room_requirements, code)
-            capacity_raw = row.get("Вместимость")
+            capacity_raw = self._desires_value(row, "Вместимость", "Мин. вместимость")
             capacity = None
             if pd.notna(capacity_raw):
                 digits = re.search(r"\d+", str(capacity_raw))
                 capacity = int(digits.group()) if digits else None
+            comments = self._desires_value(
+                row,
+                "Другие комментарии",
+                "Текст для диспетчера (программа НЕ читает)",
+            )
             for teacher in teachers:
                 impossible.append({"teacher_id": teacher, "course_name": course_name,
                                    "group_ids": group_ids, "timeslots_ids": blocked,
-                                   "comments": row.get("Другие комментарии")})
+                                   "comments": comments})
                 wanted.append({"teacher_id": teacher, "course_name": course_name, "group_ids": group_ids,
                                "fixed_room": fixed_room, "room_type": room_type,
                                "capacity": capacity,
                                "room_requirements": list(room_requirements),
-                               "timeslots_ids": preferred, "comments": row.get("Другие комментарии")})
+                               "timeslots_ids": preferred, "comments": comments})
                 self._teachers.setdefault(teacher, {"id": teacher})
         return impossible, wanted
 

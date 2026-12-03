@@ -652,8 +652,12 @@ computer_class | software | internet | blinds | acoustic_system
 
 ## 17. `time_wish_rules` (п.10 ТЗ)
 
-Источник — колонка «Пожелания по времени пар…». Сырой текст всегда сохраняется
-в `time_wish_raw`; правила добавляются и на курс, и на instances.
+Целевой **машиночитаемый** ввод анкеты: [teacher-wishes-format.md](teacher-wishes-format.md)
+(шаблон `templates/teacher_wishes_template.xlsx`). Сетка «Не могу / Хочу» уже
+читается в `teachers_impossible_slots` / `teachers_wanted_slots`.
+
+Исторический источник свободного текста — колонка «Пожелания по времени пар…».
+Сырой текст сохраняется в `time_wish_raw`; правила добавляются и на курс, и на instances.
 
 ```json
 {

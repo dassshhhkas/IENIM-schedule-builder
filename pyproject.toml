@@ -19,6 +19,9 @@ build-backend = "setuptools.build_meta"
 include = ["app*", "parser*"]
 exclude = ["outputs*", "output*", "runs*", "docs*", "tests*"]
 
+[tool.setuptools.package-data]
+app = ["data/*.json"]
+
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
