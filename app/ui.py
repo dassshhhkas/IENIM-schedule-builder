@@ -58,7 +58,8 @@ def render_schedule_page() -> None:
     )
 
     st.markdown("**Анкета преподавателей**")
-    saved_count = len(load_entries())
+    with st.spinner("Проверяем сохранённые анкеты…", show_time=True):
+        saved_count = len(load_entries())
     pull_col, clear_col = st.columns([2, 1])
     if pull_col.button(
         "Подтянуть актуальную анкету",
@@ -66,7 +67,8 @@ def render_schedule_page() -> None:
         type="primary",
         help="Берёт все сохранённые пожелания с сайта и подставляет их вместо загрузки файла",
     ):
-        payload = get_current_xlsx_bytes()
+        with st.spinner("Загружаем анкеты и готовим Excel…", show_time=True):
+            payload = get_current_xlsx_bytes()
         if not payload:
             st.session_state.pop("schedule_desires_bytes", None)
             st.session_state.pop("schedule_desires_name", None)

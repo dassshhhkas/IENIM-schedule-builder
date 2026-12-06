@@ -9,11 +9,19 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from app.wishes_catalog import DAYS, PAIRS, ROOT, SLOT_BLOCKED, SLOT_WANTED
+from app.wishes_catalog import (
+    DAYS,
+    PAIRS_WITH_SEVEN,
+    ROOT,
+    SLOT_ALLOWED,
+    SLOT_BLOCKED,
+    SLOT_DISCOURAGED,
+)
 from app.wishes_export import empty_grid, export_wishes_xlsx
 
 STORE_PATH = ROOT / "runs" / "teacher_wishes_store.json"
 CURRENT_XLSX_PATH = ROOT / "runs" / "teacher_wishes_current.xlsx"
+DRAFT_STORE_PATH = ROOT / "runs" / "teacher_wishes_drafts.json"
 
 
 def entry_key(teacher: str, discipline: str, lesson_type: str) -> str:
@@ -30,21 +38,25 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _normalize_grid(raw: dict[str, Any] | None) -> dict[str, dict[int, str]]:
-    grid = empty_grid()
+def _normalize_grid(
+    raw: dict[str, Any] | None, branch: str = "Тургенева"
+) -> dict[str, dict[int, str]]:
+    grid = empty_grid(7 if branch == "Тургенева" else 6)
     if not raw:
         return grid
     for day in DAYS:
         source = raw.get(day) or {}
-        for pair in PAIRS:
-            value = source.get(str(pair), source.get(pair, "—"))
+        for pair in PAIRS_WITH_SEVEN:
+            if pair not in grid[day]:
+                continue
+            value = source.get(str(pair), source.get(pair, SLOT_ALLOWED))
             text = str(value or "—").strip().casefold()
             if text in {SLOT_BLOCKED, "нельзя"}:
                 grid[day][pair] = SLOT_BLOCKED
-            elif text in {SLOT_WANTED, "желательно", "хочу"}:
-                grid[day][pair] = SLOT_WANTED
+            elif text in {SLOT_DISCOURAGED, "желательно", "хочу"}:
+                grid[day][pair] = SLOT_DISCOURAGED
             else:
-                grid[day][pair] = "—"
+                grid[day][pair] = SLOT_ALLOWED
     return grid
 
 
@@ -56,6 +68,7 @@ def normalize_entry(raw: dict[str, Any]) -> dict[str, Any]:
     if isinstance(groups, str):
         groups = [part.strip() for part in groups.split(",") if part.strip()]
     equipment = list(raw.get("equipment") or [])
+    branch = str(raw.get("branch") or "Тургенева")
     return {
         "id": str(raw.get("id") or uuid4()),
         "teacher": teacher,
@@ -66,7 +79,9 @@ def normalize_entry(raw: dict[str, Any]) -> dict[str, Any]:
         "room_type": raw.get("room_type") or "без разницы",
         "capacity": raw.get("capacity"),
         "equipment": equipment,
-        "grid": _normalize_grid(raw.get("grid")),
+        "grid": _normalize_grid(raw.get("grid"), branch),
+        "branch": branch,
+        "cannot_reason": str(raw.get("cannot_reason") or "").strip(),
         "notes": str(raw.get("notes") or "").strip(),
         "updated_at": str(raw.get("updated_at") or _now()),
     }
@@ -87,6 +102,83 @@ def load_entries(path: Path | None = None) -> list[dict[str, Any]]:
         )
     )
     return entries
+
+
+def load_drafts(path: Path | None = None) -> list[dict[str, Any]]:
+    target = path or DRAFT_STORE_PATH
+    if not target.exists():
+        return []
+    data = json.loads(target.read_text(encoding="utf-8"))
+    entries = data.get("entries") if isinstance(data, dict) else data
+    return list(entries or [])
+
+
+def save_drafts(entries: list[dict[str, Any]], path: Path | None = None) -> Path:
+    target = path or DRAFT_STORE_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps({"version": 1, "entries": entries}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return target
+
+
+def find_draft(
+    drafts: list[dict[str, Any]], *, teacher: str, discipline: str, lesson_type: str
+) -> dict[str, Any] | None:
+    key = entry_key(teacher, discipline, lesson_type)
+    for item in drafts:
+        if entry_key(item["teacher"], item["discipline"], item["lesson_type"]) == key:
+            return item
+    return None
+
+
+def upsert_draft_section(
+    drafts: list[dict[str, Any]],
+    *,
+    teacher: str,
+    discipline: str,
+    lesson_type: str,
+    groups: list[str],
+    section: str,
+    values: dict[str, Any],
+) -> list[dict[str, Any]]:
+    key = entry_key(teacher, discipline, lesson_type)
+    result = [dict(item) for item in drafts]
+    current = next(
+        (
+            item for item in result
+            if entry_key(item["teacher"], item["discipline"], item["lesson_type"]) == key
+        ),
+        None,
+    )
+    if current is None:
+        current = {
+            "teacher": teacher,
+            "discipline": discipline,
+            "lesson_type": lesson_type,
+            "groups": list(groups),
+        }
+        result.append(current)
+    elif groups:
+        current["groups"] = list(dict.fromkeys([*(current.get("groups") or []), *groups]))
+    if section == "room":
+        current["room"] = dict(values)
+        current["room_saved"] = True
+    elif section == "time":
+        current["grid"] = values.get("grid") or empty_grid()
+        current["branch"] = values.get("branch") or current.get("branch") or "Тургенева"
+        current["cannot_reason"] = (values.get("cannot_reason") or "").strip()
+        current["notes"] = values.get("notes") or current.get("notes") or ""
+        current["time_saved"] = True
+    else:
+        raise ValueError(f"Unknown draft section: {section}")
+    return result
+
+
+def delete_drafts_for_teacher(drafts: list[dict[str, Any]], teacher: str) -> list[dict[str, Any]]:
+    folded = (teacher or "").strip().casefold()
+    return [item for item in drafts if item.get("teacher", "").strip().casefold() != folded]
 
 
 def save_entries(entries: list[dict[str, Any]], path: Path | None = None) -> Path:
@@ -188,18 +280,20 @@ def entries_summary(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "Тип": item["lesson_type"],
                 "Группы": ", ".join(item.get("groups") or []),
                 "Аудитория": item.get("fixed_room") or "",
+                "Филиал": item.get("branch") or "Тургенева",
                 "Нельзя": sum(
                     1
                     for day in (item.get("grid") or {}).values()
                     for value in day.values()
                     if value == SLOT_BLOCKED
                 ),
-                "Желательно": sum(
+                    "Нежелательно": sum(
                     1
                     for day in (item.get("grid") or {}).values()
                     for value in day.values()
-                    if value == SLOT_WANTED
+                    if value == SLOT_DISCOURAGED
                 ),
+                "Причина запрета": item.get("cannot_reason") or "",
                 "Обновлено": item.get("updated_at") or "",
                 "Заметка": item.get("notes") or "",
             }

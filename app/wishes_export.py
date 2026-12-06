@@ -12,12 +12,16 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
+from teachers_fio import teachers_fio_rows
 from app.wishes_catalog import (
     DAYS,
     EQUIPMENT,
     PAIRS,
+    PAIRS_WITH_SEVEN,
     ROOT,
+    SLOT_ALLOWED,
     SLOT_BLOCKED,
+    SLOT_DISCOURAGED,
     SLOT_WANTED,
     split_groups,
 )
@@ -55,7 +59,6 @@ ANKETA_EQUIPMENT_COLUMNS = {
 
 HEADER_FILL = PatternFill("solid", fgColor="1F4E78")
 HEADER_FONT = Font(bold=True, color="FFFFFF", size=9)
-DATA_FONT = Font(size=11)
 
 
 # Как в шаблоне / table3: «в среду», «во вторник», «в пятницу»…
@@ -105,8 +108,18 @@ def build_headers(*, include_pair_7: bool = True) -> list[str]:
     )
 
 
-def empty_grid() -> dict[str, dict[int, str]]:
-    return {day: {pair: "—" for pair in PAIRS} for day in DAYS}
+def empty_grid(pair_count: int = 6) -> dict[str, dict[int, str]]:
+    pairs = [pair for pair in PAIRS_WITH_SEVEN if pair <= pair_count]
+    return {day: {pair: SLOT_ALLOWED for pair in pairs} for day in DAYS}
+
+
+def normalize_slot_status(value: object) -> str:
+    text = str(value or "").strip().casefold()
+    if text in {SLOT_BLOCKED, "✕", "x"}:
+        return SLOT_BLOCKED
+    if text in {SLOT_DISCOURAGED, "желательно", "хочу", "✓"}:
+        return SLOT_DISCOURAGED
+    return SLOT_ALLOWED
 
 
 def apply_preset(
@@ -148,34 +161,49 @@ def apply_preset(
         if day not in result:
             continue
         for pair in preferred_pairs:
-            if result[day][pair] == "—":
+            if result[day][pair] == SLOT_ALLOWED:
                 result[day][pair] = SLOT_WANTED
     return result
 
 
-def grid_from_editor_rows(rows: list[dict[str, Any]]) -> dict[str, dict[int, str]]:
-    grid = empty_grid()
+def grid_from_editor_rows(
+    rows: list[dict[str, Any]], pair_count: int | None = None
+) -> dict[str, dict[int, str]]:
+    if pair_count is None:
+        pair_count = max(
+            (int(key) for row in rows for key in row if str(key).isdigit()),
+            default=6,
+        )
+    grid = empty_grid(pair_count)
     for row in rows:
         day = str(row.get("День") or "").strip().casefold()
         if day not in grid:
             continue
-        for pair in PAIRS:
-            value = str(row.get(str(pair)) or "—").strip().casefold()
+        for pair in grid[day]:
+            value = str(row.get(str(pair)) or SLOT_ALLOWED).strip().casefold()
             if value in {SLOT_BLOCKED, "✕", "x", "нельзя"}:
                 grid[day][pair] = SLOT_BLOCKED
-            elif value in {SLOT_WANTED, "✓", "желательно", "хочу"}:
-                grid[day][pair] = SLOT_WANTED
+            elif value in {SLOT_DISCOURAGED, "желательно", "хочу", "✓"}:
+                grid[day][pair] = SLOT_DISCOURAGED
             else:
-                grid[day][pair] = "—"
+                grid[day][pair] = SLOT_ALLOWED
     return grid
 
 
-def editor_rows_from_grid(grid: dict[str, dict[int, str]]) -> list[dict[str, Any]]:
+def editor_rows_from_grid(
+    grid: dict[str, dict[int, str]], pair_count: int | None = None
+) -> list[dict[str, Any]]:
+    if pair_count is None:
+        pair_count = max(
+            (int(pair) for pairs in grid.values() for pair in pairs),
+            default=6,
+        )
     rows = []
     for day in DAYS:
         row: dict[str, Any] = {"День": day}
-        for pair in PAIRS:
-            row[str(pair)] = grid.get(day, {}).get(pair, "—")
+        for pair in [pair for pair in PAIRS_WITH_SEVEN if pair <= pair_count]:
+            pairs = grid.get(day, {})
+            row[str(pair)] = pairs.get(pair, pairs.get(str(pair), SLOT_ALLOWED))
         rows.append(row)
     return rows
 
@@ -204,7 +232,8 @@ def wish_entry_to_row(entry: dict[str, Any], headers: list[str]) -> list[Any]:
         values["Вид аудитории"] = room_type
     capacity = entry.get("capacity")
     values["Вместимость"] = capacity if capacity not in (None, "") else None
-    values["Другие комментарии"] = entry.get("notes") or None
+    # Заметки — только лист «Заметки», в машиночитаемые колонки не пишем.
+    values["Другие комментарии"] = None
 
     equipment = _equipment_set(entry)
     for item in EQUIPMENT:
@@ -213,12 +242,13 @@ def wish_entry_to_row(entry: dict[str, Any], headers: list[str]) -> list[Any]:
             values[header] = "да"
 
     grid = entry.get("grid") or empty_grid()
+    pair_count = 7 if entry.get("branch") == "Тургенева" else 6
     for day in DAYS:
-        for pair in PAIRS:
-            status = grid.get(day, {}).get(pair, "—")
+        for pair in [p for p in PAIRS_WITH_SEVEN if p <= pair_count]:
+            status = normalize_slot_status(grid.get(day, {}).get(pair, SLOT_ALLOWED))
             if status == SLOT_BLOCKED:
                 values[cannot_header(day, pair)] = f"{pair} пара"
-            elif status == SLOT_WANTED:
+            elif status == SLOT_DISCOURAGED:
                 values[want_header(day, pair)] = f"{pair} пара"
     return [values.get(header) for header in headers]
 
@@ -238,15 +268,17 @@ def _style_header_row(sheet: Worksheet) -> None:
 
 
 def _append_styled_row(sheet: Worksheet, values: list[Any]) -> None:
+    # Cells added by openpyxl already use the workbook's normal data font.
+    # Avoid assigning a Font object to every cell: the wide grid can contain
+    # more than 100,000 cells, and repeated style copying makes saves crawl.
     sheet.append(values)
-    for cell in sheet[sheet.max_row]:
-        cell.font = copy(DATA_FONT)
 
 
 def _forbidden_days_from_grid(grid: dict[str, dict[int, str]]) -> set[str]:
     blocked = set()
+    pair_numbers = sorted({int(pair) for pairs in grid.values() for pair in pairs}) or PAIRS
     for day in DAYS:
-        if all(grid.get(day, {}).get(pair) == SLOT_BLOCKED for pair in PAIRS):
+        if all(grid.get(day, {}).get(pair) == SLOT_BLOCKED for pair in pair_numbers):
             blocked.add(day)
     return blocked
 
@@ -254,7 +286,10 @@ def _forbidden_days_from_grid(grid: dict[str, dict[int, str]]) -> set[str]:
 def _preferred_days_from_grid(grid: dict[str, dict[int, str]]) -> set[str]:
     preferred = set()
     for day in DAYS:
-        if any(grid.get(day, {}).get(pair) == SLOT_WANTED for pair in PAIRS):
+        if any(
+            grid.get(day, {}).get(pair) == SLOT_DISCOURAGED
+            for pair in PAIRS_WITH_SEVEN
+        ):
             preferred.add(day)
     return preferred
 
@@ -294,14 +329,19 @@ def _fill_anketa(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
 
 
 def _fill_grid_long(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
+    sheet["H1"] = "Филиал"
+    _style_header_row(sheet)
     _clear_data_rows(sheet)
     for entry in entries:
         groups_text = _groups_text(entry)
         grid = entry.get("grid") or empty_grid()
         for day in DAYS:
-            for pair in PAIRS:
-                status = grid.get(day, {}).get(pair, "—")
-                if status in {SLOT_BLOCKED, SLOT_WANTED}:
+            pair_count = 7 if entry.get("branch") == "Тургенева" else 6
+            for pair in [p for p in PAIRS_WITH_SEVEN if p <= pair_count]:
+                status = normalize_slot_status(grid.get(day, {}).get(pair, SLOT_ALLOWED))
+                # В длинную сетку пишем только ограничения и мягкие пожелания.
+                # Отсутствие строки означает «можно»; это сокращает Excel и ускоряет сохранение.
+                if status in {SLOT_BLOCKED, SLOT_DISCOURAGED}:
                     _append_styled_row(
                         sheet,
                         [
@@ -312,6 +352,7 @@ def _fill_grid_long(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
                             day,
                             pair,
                             status,
+                            entry.get("branch") or "Тургенева",
                         ],
                     )
     if sheet.max_row >= 1:
@@ -320,7 +361,16 @@ def _fill_grid_long(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
 
 
 def _fill_grid_wide(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
-    headers = [cell.value for cell in sheet[1]]
+    headers = [
+        "ФИО",
+        "Дисциплина",
+        "Тип занятия",
+        "Группы",
+        *slot_headers(include_pair_7=True),
+    ]
+    for column, header in enumerate(headers, start=1):
+        sheet.cell(1, column, header)
+    _style_header_row(sheet)
     _clear_data_rows(sheet)
     for entry in entries:
         values_map: dict[str, Any] = {
@@ -330,32 +380,86 @@ def _fill_grid_wide(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
             "Группы": _groups_text(entry),
         }
         grid = entry.get("grid") or empty_grid()
+        pair_count = 7 if entry.get("branch") == "Тургенева" else 6
         for day in DAYS:
-            for pair in PAIRS:
-                status = grid.get(day, {}).get(pair, "—")
+            for pair in [p for p in PAIRS_WITH_SEVEN if p <= pair_count]:
+                status = normalize_slot_status(grid.get(day, {}).get(pair, SLOT_ALLOWED))
                 if status == SLOT_BLOCKED:
                     values_map[cannot_header(day, pair)] = f"{pair} пара"
-                elif status == SLOT_WANTED:
+                elif status == SLOT_DISCOURAGED:
                     values_map[want_header(day, pair)] = f"{pair} пара"
         _append_styled_row(sheet, [values_map.get(header) for header in headers])
     sheet.freeze_panes = "E2"
 
 
 def _fill_notes(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
+    sheet["E1"] = "Причина запрета времени (проверить вручную)"
+    sheet["F1"] = "Филиал"
+    _style_header_row(sheet)
     _clear_data_rows(sheet)
     for entry in entries:
         note = (entry.get("notes") or "").strip()
-        if not note:
-            continue
         _append_styled_row(
             sheet,
             [
                 entry.get("teacher"),
                 entry.get("discipline"),
                 entry.get("lesson_type"),
-                note,
+                note or None,
+                (entry.get("cannot_reason") or "").strip() or None,
+                entry.get("branch") or "Тургенева",
             ],
         )
+    sheet.column_dimensions["E"].width = 45
+    sheet.column_dimensions["F"].width = 18
+
+
+def _ensure_teachers_sheet(workbook: Workbook) -> Worksheet:
+    if "Преподаватели" in workbook.sheetnames:
+        sheet = workbook["Преподаватели"]
+    else:
+        # после «Заметки», перед «Справка_поля» если есть
+        if "Справка_поля" in workbook.sheetnames:
+            index = workbook.sheetnames.index("Справка_поля")
+            sheet = workbook.create_sheet("Преподаватели", index)
+        else:
+            sheet = workbook.create_sheet("Преподаватели")
+        sheet.append(["Фамилия и инициалы", "Полное ФИО"])
+        _style_header_row(sheet)
+        sheet.column_dimensions["A"].width = 22
+        sheet.column_dimensions["B"].width = 36
+        sheet.freeze_panes = "A2"
+    # на случай старого шаблона без заголовков
+    if sheet["A1"].value is None:
+        sheet["A1"] = "Фамилия и инициалы"
+        sheet["B1"] = "Полное ФИО"
+        _style_header_row(sheet)
+    return sheet
+
+
+def _fill_teachers(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
+    names: list[str] = []
+    for entry in entries:
+        teacher = str(entry.get("teacher") or "").strip()
+        if teacher:
+            names.append(teacher)
+    # дополнить каталогом нагрузки, чтобы были и те, у кого ещё нет анкеты
+    try:
+        from app.wishes_catalog import load_catalog
+
+        for teacher in load_catalog().get("teachers") or []:
+            name = str(teacher.get("name") or "").strip()
+            if name:
+                names.append(name)
+    except Exception:
+        pass
+    rows = teachers_fio_rows(teacher_names=names)
+    _clear_data_rows(sheet)
+    for row in rows:
+        _append_styled_row(sheet, [row["initials"], row["full_name"] or None])
+    if sheet.max_row >= 1:
+        sheet.auto_filter.ref = f"A1:B{max(sheet.max_row, 1)}"
+    sheet.freeze_panes = "A2"
 
 
 def _export_from_template(entries: list[dict[str, Any]], template: Path) -> bytes:
@@ -364,6 +468,10 @@ def _export_from_template(entries: list[dict[str, Any]], template: Path) -> byte
     _fill_grid_long(workbook["Сетка"], entries)
     _fill_grid_wide(workbook["Сетка_широкая"], entries)
     _fill_notes(workbook["Заметки"], entries)
+    teachers_sheet = _ensure_teachers_sheet(workbook)
+    _fill_teachers(teachers_sheet, entries)
+    workbook.move_sheet(teachers_sheet, offset=1 - workbook.index(teachers_sheet))
+    workbook.active = workbook.index(teachers_sheet)
     # Инструкция и Справка_поля остаются как в шаблоне
     buffer = BytesIO()
     workbook.save(buffer)
@@ -415,7 +523,7 @@ def _export_fallback_workbook(entries: list[dict[str, Any]]) -> bytes:
         "Дисциплина",
         "Тип занятия",
         "Группы",
-        *slot_headers(include_pair_7=False),
+        *slot_headers(include_pair_7=True),
     ]
     wide.append(wide_headers)
     _style_header_row(wide)
@@ -423,10 +531,26 @@ def _export_fallback_workbook(entries: list[dict[str, Any]]) -> bytes:
 
     notes = workbook.create_sheet("Заметки")
     notes.append(
-        ["ФИО", "Дисциплина", "Тип занятия", "Текст для диспетчера (программа НЕ читает)"]
+        [
+            "ФИО",
+            "Дисциплина",
+            "Тип занятия",
+            "Текст для составителя (программа НЕ читает)",
+            "Причина запрета времени (проверить вручную)",
+            "Филиал",
+        ]
     )
     _style_header_row(notes)
     _fill_notes(notes, entries)
+
+    teachers = workbook.create_sheet("Преподаватели")
+    teachers.append(["Фамилия и инициалы", "Полное ФИО"])
+    _style_header_row(teachers)
+    teachers.column_dimensions["A"].width = 22
+    teachers.column_dimensions["B"].width = 36
+    _fill_teachers(teachers, entries)
+    workbook.move_sheet(teachers, offset=1 - workbook.index(teachers))
+    workbook.active = workbook.index(teachers)
 
     buffer = BytesIO()
     workbook.save(buffer)

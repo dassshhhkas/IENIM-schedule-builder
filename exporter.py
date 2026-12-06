@@ -11,6 +11,8 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
+from teachers_fio import display_teacher_name
+
 
 COURSE_COLORS = [
     "FFF2CC", "D9EAD3", "D9EAF7", "FCE4D6", "E4DFEC", "DDEBF7",
@@ -65,7 +67,11 @@ def _lesson_type(row: dict) -> str:
 
 def _teacher_label(row: dict) -> str:
     teachers = row.get("teacher_ids") or ([row["teacher_id"]] if row.get("teacher_id") else [])
-    teachers = [_repair_text(item) for item in teachers if not str(item).startswith("UNKNOWN:")]
+    teachers = [
+        display_teacher_name(_repair_text(item))
+        for item in teachers
+        if not str(item).startswith("UNKNOWN:")
+    ]
     return ", ".join(teachers) if teachers else ""
 
 

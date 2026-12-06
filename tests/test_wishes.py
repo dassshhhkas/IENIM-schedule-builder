@@ -63,7 +63,7 @@ def test_apply_preset_blocks_days_and_pairs():
     )
     assert grid["суббота"][1] == "нельзя"
     assert grid["понедельник"][1] == "нельзя"  # раньше min_pair
-    assert grid["понедельник"][2] == "желательно"
+    assert grid["понедельник"][2] == "нежелательно"
     assert grid["понедельник"][5] == "нельзя"
 
 
@@ -89,7 +89,14 @@ def test_export_matches_template_layout():
         ]
     )
     workbook = openpyxl.load_workbook(BytesIO(payload))
-    assert workbook.sheetnames[:4] == ["Инструкция", "Анкета", "Сетка", "Сетка_широкая"]
+    assert workbook.sheetnames[:5] == [
+        "Инструкция",
+        "Преподаватели",
+        "Анкета",
+        "Сетка",
+        "Сетка_широкая",
+    ]
+    assert workbook.active.title == "Преподаватели"
     assert "Заметки" in workbook.sheetnames
     assert "Справка_поля" in workbook.sheetnames
 
@@ -114,10 +121,16 @@ def test_export_matches_template_layout():
     grid_sheet = workbook["Сетка"]
     statuses = [grid_sheet.cell(row, 7).value for row in range(2, grid_sheet.max_row + 1)]
     assert statuses.count("нельзя") == 2
-    assert statuses.count("желательно") == 1
+    assert statuses.count("нежелательно") == 1
 
     notes = workbook["Заметки"]
     assert notes["D2"].value == "на усмотрение"
+
+    teachers = workbook["Преподаватели"]
+    assert teachers["A1"].value == "Фамилия и инициалы"
+    assert teachers["B1"].value == "Полное ФИО"
+    initials = [teachers.cell(row, 1).value for row in range(2, teachers.max_row + 1)]
+    assert "Гусева А.Ф." in initials
     assert TEMPLATE_PATH.exists()
 
 
@@ -189,6 +202,25 @@ def test_build_catalog_from_project_tables():
     assert catalog["rooms"]
 
 
+def test_free_text_time_wishes_ignored_by_parser(tmp_path):
+    from parser.importer import Importer
+
+    root = Path(__file__).resolve().parents[1]
+    importer = Importer(
+        courses_file=root / "parser" / "tables" / "table.xlsx",
+        rooms_file=root / "parser" / "tables" / "table2.xlsx",
+        desires_file=root / "parser" / "tables" / "table3.xlsx",
+        save_path=tmp_path / "out.json",
+        config=root / "parser" / "config.json",
+    )
+    data = importer.parse_from_excel()
+    assert all(not course.get("time_wish_unmanaged") for course in data["courses"])
+    assert all(not course.get("time_wish_rules") for course in data["courses"])
+    from mvp_1 import collect_unmanaged_wish_warnings
+
+    assert collect_unmanaged_wish_warnings(data.get("course_instances") or [], data["courses"]) == []
+
+
 def test_wishes_store_upsert_and_export(tmp_path):
     from app import wishes_store
     from app.wishes_store import (
@@ -229,7 +261,7 @@ def test_wishes_store_upsert_and_export(tmp_path):
     )
     assert len(entries) == 1
     assert entries[0]["notes"] == "два"
-    assert entries[0]["grid"]["понедельник"][1] == "желательно"
+    assert entries[0]["grid"]["понедельник"][1] == "нежелательно"
 
     old_store, old_xlsx = wishes_store.STORE_PATH, wishes_store.CURRENT_XLSX_PATH
     wishes_store.STORE_PATH = store

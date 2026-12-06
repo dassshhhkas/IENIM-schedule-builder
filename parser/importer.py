@@ -1746,31 +1746,18 @@ class Importer:
             self._add_unmanaged_wish(course["id"], text, "teacher_not_found", unmanaged)
 
     def _finalize_time_wishes(self, courses: list[dict]) -> None:
+        """Свободный текст пожеланий/заметок не разбираем — он для человека.
+
+        Машиночитаемые ограничения по времени берутся только из сетки анкеты
+        (`teachers_impossible_slots` / `teachers_wanted_slots`).
+        """
         for course in courses:
-            raw = course.get("time_wish_raw")
-            rules: list[dict] = []
-            unmanaged: list[dict] = []
-            if raw:
-                for segment in self.wish_segment_pattern.split(raw):
-                    segment = re.sub(r"\s+", " ", segment).strip(" .;,")
-                    if not segment:
-                        continue
-                    for names, group_text in self._group_wish_teachers(segment):
-                        group_text = group_text.strip(" .;,")
-                        if not group_text:
-                            continue
-                        group_names = [self._normalize_teacher_name(name)
-                                       for name in names]
-                        self._parse_wish_segment(course, group_text, group_names,
-                                                 rules, unmanaged)
-            course["time_wish_rules"] = rules
-            course["time_wish_unmanaged"] = unmanaged
+            # Сырой текст оставляем в JSON для диспетчера, но правил/unmanaged нет.
+            course["time_wish_rules"] = []
+            course["time_wish_unmanaged"] = []
             for instance in course.get("instances") or []:
-                teacher_ids = set(instance.get("teacher_ids") or [])
-                instance["time_wish_rules"] = [
-                    rule for rule in rules
-                    if rule["scope"] == "course" or rule["teacher_id"] in teacher_ids]
-                instance["time_wish_unmanaged"] = list(unmanaged)
+                instance["time_wish_rules"] = []
+                instance["time_wish_unmanaged"] = []
 
     def _build_course(self, row: pd.Series, lesson_type: str, hours: float,
                       sheet_name: str) -> dict:
@@ -2719,6 +2706,7 @@ class Importer:
             "Аудитория": ("Закреплённая аудитория",),
             "Вместимость": ("Мин. вместимость",),
             "Другие комментарии": (
+                "Текст для составителя (программа НЕ читает)",
                 "Текст для диспетчера (программа НЕ читает)",
             ),
         }
@@ -2906,20 +2894,16 @@ class Importer:
             if pd.notna(capacity_raw):
                 digits = re.search(r"\d+", str(capacity_raw))
                 capacity = int(digits.group()) if digits else None
-            comments = self._desires_value(
-                row,
-                "Другие комментарии",
-                "Текст для диспетчера (программа НЕ читает)",
-            )
+            # Заметки / «Другие комментарии» — только для человека, в JSON не тащим.
             for teacher in teachers:
                 impossible.append({"teacher_id": teacher, "course_name": course_name,
                                    "group_ids": group_ids, "timeslots_ids": blocked,
-                                   "comments": comments})
+                                   "comments": None})
                 wanted.append({"teacher_id": teacher, "course_name": course_name, "group_ids": group_ids,
                                "fixed_room": fixed_room, "room_type": room_type,
                                "capacity": capacity,
                                "room_requirements": list(room_requirements),
-                               "timeslots_ids": preferred, "comments": comments})
+                               "timeslots_ids": preferred, "comments": None})
                 self._teachers.setdefault(teacher, {"id": teacher})
         return impossible, wanted
 

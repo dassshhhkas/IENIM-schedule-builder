@@ -16,11 +16,12 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["app*", "parser*"]
+include = ["app*", "parser*", "teachers_fio*"]
 exclude = ["outputs*", "output*", "runs*", "docs*", "tests*"]
 
 [tool.setuptools.package-data]
 app = ["data/*.json"]
+teachers_fio = ["data/*.json"]
 
 [project.optional-dependencies]
 dev = [

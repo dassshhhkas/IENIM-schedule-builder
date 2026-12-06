@@ -1295,84 +1295,8 @@ def collect_unmanaged_wish_warnings(
     course_instances: list[dict],
     courses: list[dict],
 ) -> list[dict]:
-    """Сырой time_wish_raw / time_wish_unmanaged без применимых правил → warning."""
-    warnings: list[dict] = []
-    seen: set[str] = set()
-
-    courses_by_id = {course["id"]: course for course in courses}
-    for course in courses:
-        for item in course.get("warnings") or []:
-            if not isinstance(item, dict):
-                continue
-            code = str(item.get("code") or "").casefold()
-            if code not in {"unmanaged_wish", "unmanaged_time_wish"}:
-                continue
-            key = f"course:{course['id']}:{item.get('message')}"
-            if key in seen:
-                continue
-            seen.add(key)
-            warnings.append({
-                "code": "UNMANAGED_TIME_WISH",
-                "message": item.get("message") or (
-                    f"Нераспознанное пожелание времени у курса '{course['id']}'"
-                ),
-                "course_id": course["id"],
-                "entity_ids": [],
-                "time_wish_raw": item.get("time_wish_raw") or course.get("time_wish_raw"),
-            })
-
-        for item in course.get("time_wish_unmanaged") or []:
-            if isinstance(item, dict):
-                text = str(item.get("text") or item.get("source") or "").strip()
-                reason = item.get("reason")
-            else:
-                text = str(item).strip()
-                reason = None
-            if not text:
-                continue
-            key = f"unmanaged:{course['id']}:{text}:{reason}"
-            if key in seen:
-                continue
-            seen.add(key)
-            message = (
-                f"Неформализованное пожелание времени у курса '{course['id']}': {text}"
-            )
-            if reason:
-                message = f"{message} (reason={reason})"
-            warnings.append({
-                "code": "UNMANAGED_TIME_WISH",
-                "message": message,
-                "course_id": course["id"],
-                "entity_ids": [],
-                "time_wish_raw": text,
-                "reason": reason,
-            })
-
-    for inst in course_instances:
-        raw = inst.get("time_wish_raw")
-        wishes = inst.get("time_wishes") or []
-        if not raw:
-            course = courses_by_id.get(inst["course_id"]) or {}
-            raw = course.get("time_wish_raw")
-        if not raw:
-            continue
-        if wishes:
-            continue
-        key = f"raw:{inst['course_id']}:{raw}"
-        if key in seen:
-            continue
-        seen.add(key)
-        warnings.append({
-            "code": "UNMANAGED_TIME_WISH",
-            "message": (
-                f"У курса '{inst['name']}' есть time_wish_raw без структурированных "
-                f"правил: {raw}"
-            ),
-            "course_id": inst["course_id"],
-            "entity_ids": [inst["instance_id"]],
-            "time_wish_raw": raw,
-        })
-    return warnings
+    """Свободный текст / заметки не участвуют в солвере — предупреждений нет."""
+    return []
 
 
 def normalize_duration_slots(raw: object) -> int | None:

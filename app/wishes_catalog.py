@@ -20,6 +20,7 @@ DAYS = ["понедельник", "вторник", "среда", "четвер�
 LESSON_TYPES = ["лекция", "практика", "лабораторная"]
 ROOM_TYPES = ["м", "к", "лаб", "без разницы"]
 PAIRS = [1, 2, 3, 4, 5, 6]
+PAIRS_WITH_SEVEN = [*PAIRS, 7]
 EQUIPMENT = [
     {"code": "board", "label": "Любая доска"},
     {"code": "whiteboard", "label": "Маркерная доска"},
@@ -30,10 +31,13 @@ EQUIPMENT = [
     {"code": "acoustic_system", "label": "Акустическая система"},
 ]
 
-SLOT_EMPTY = "—"
+SLOT_EMPTY = "можно"
 SLOT_BLOCKED = "нельзя"
-SLOT_WANTED = "желательно"
-SLOT_OPTIONS = [SLOT_EMPTY, SLOT_BLOCKED, SLOT_WANTED]
+SLOT_DISCOURAGED = "нежелательно"
+SLOT_WANTED = SLOT_DISCOURAGED  # backwards-compatible name for the soft preference
+SLOT_ALLOWED = "можно"
+SLOT_OPTIONS = [SLOT_BLOCKED, SLOT_DISCOURAGED, SLOT_ALLOWED]
+CAMPUSES = {"Тургенева": 7, "Куйбышева": 6}
 
 
 def empty_catalog() -> dict[str, Any]:
