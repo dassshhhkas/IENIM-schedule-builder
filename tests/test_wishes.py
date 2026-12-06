@@ -12,14 +12,17 @@ from app.wishes_catalog import (
     build_catalog_from_excels,
     load_catalog,
     normalize_catalog,
+    pairs_for_campus,
     upsert_teacher,
 )
 from app.wishes_export import (
     TEMPLATE_PATH,
     apply_preset,
     cannot_header,
+    editor_rows_from_grid,
     empty_grid,
     export_wishes_xlsx,
+    grid_from_editor_rows,
     want_header,
 )
 
@@ -65,6 +68,70 @@ def test_apply_preset_blocks_days_and_pairs():
     assert grid["понедельник"][1] == "нельзя"  # раньше min_pair
     assert grid["понедельник"][2] == "желательно"
     assert grid["понедельник"][5] == "нельзя"
+
+
+def test_campus_pair_counts_and_symbols():
+    assert pairs_for_campus("Куйбышева") == [1, 2, 3, 4, 5, 6]
+    assert pairs_for_campus("Тургенева") == [1, 2, 3, 4, 5, 6, 7]
+
+    pairs = pairs_for_campus("Тургенева")
+    grid = empty_grid(pairs=pairs)
+    grid["понедельник"][7] = "нельзя"
+    grid["вторник"][1] = "желательно"
+
+    rows = editor_rows_from_grid(grid, pairs=pairs)
+    assert rows[0]["7"] == "✕"
+    assert rows[1]["1"] == "✓"
+    assert rows[0]["1"] == "—"
+
+    restored = grid_from_editor_rows(rows, pairs=pairs)
+    assert restored["понедельник"][7] == "нельзя"
+    assert restored["вторник"][1] == "желательно"
+
+
+def test_store_entry_keeps_campus_and_blocked_reason():
+    from app.wishes_store import normalize_entry
+
+    grid = empty_grid(pairs=pairs_for_campus("Тургенева"))
+    grid["среда"][7] = "нельзя"
+    entry = normalize_entry(
+        {
+            "teacher": "Тестов Т.Т.",
+            "discipline": "Тест",
+            "lesson_type": "лекция",
+            "groups": ["МЕН-1"],
+            "campus": "Тургенева",
+            "grid": grid,
+            "blocked_reason": "работаю в другом корпусе",
+        }
+    )
+    assert entry["campus"] == "Тургенева"
+    assert entry["blocked_reason"] == "работаю в другом корпусе"
+    assert entry["grid"]["среда"][7] == "нельзя"
+
+
+def test_export_turgeneva_has_seventh_pair():
+    pairs = pairs_for_campus("Тургенева")
+    grid = empty_grid(pairs=pairs)
+    grid["понедельник"][7] = "нельзя"
+    payload = export_wishes_xlsx(
+        [
+            {
+                "teacher": "Тестов Т.Т.",
+                "discipline": "Тест",
+                "lesson_type": "лекция",
+                "groups": ["МЕН-1"],
+                "campus": "Тургенева",
+                "grid": grid,
+                "blocked_reason": "работаю в другом корпусе",
+            }
+        ]
+    )
+    workbook = openpyxl.load_workbook(BytesIO(payload))
+    headers = [cell.value for cell in workbook["Сетка_широкая"][1]]
+    assert cannot_header("понедельник", 7) in headers
+    assert want_header("понедельник", 7) in headers
+    assert "Причина запретов" in (workbook["Заметки"]["D2"].value or "")
 
 
 def test_export_matches_template_layout():

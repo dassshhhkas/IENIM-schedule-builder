@@ -9,7 +9,16 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from app.wishes_catalog import DAYS, PAIRS, ROOT, SLOT_BLOCKED, SLOT_WANTED
+from app.wishes_catalog import (
+    DAYS,
+    DEFAULT_CAMPUS,
+    ROOT,
+    SLOT_BLOCKED,
+    SLOT_EMPTY,
+    SLOT_WANTED,
+    normalize_campus,
+    pairs_for_campus,
+)
 from app.wishes_export import empty_grid, export_wishes_xlsx
 
 STORE_PATH = ROOT / "runs" / "teacher_wishes_store.json"
@@ -30,21 +39,25 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _normalize_grid(raw: dict[str, Any] | None) -> dict[str, dict[int, str]]:
-    grid = empty_grid()
+def _normalize_grid(
+    raw: dict[str, Any] | None,
+    *,
+    pairs: list[int] | None = None,
+) -> dict[str, dict[int, str]]:
+    grid = empty_grid(pairs=pairs)
     if not raw:
         return grid
     for day in DAYS:
         source = raw.get(day) or {}
-        for pair in PAIRS:
-            value = source.get(str(pair), source.get(pair, "—"))
-            text = str(value or "—").strip().casefold()
-            if text in {SLOT_BLOCKED, "нельзя"}:
+        for pair in grid[day]:
+            value = source.get(str(pair), source.get(pair, SLOT_EMPTY))
+            text = str(value or SLOT_EMPTY).strip().casefold()
+            if text in {SLOT_BLOCKED, "нельзя", "✕", "x", "х"}:
                 grid[day][pair] = SLOT_BLOCKED
-            elif text in {SLOT_WANTED, "желательно", "хочу"}:
+            elif text in {SLOT_WANTED, "желательно", "хочу", "✓"}:
                 grid[day][pair] = SLOT_WANTED
             else:
-                grid[day][pair] = "—"
+                grid[day][pair] = SLOT_EMPTY
     return grid
 
 
@@ -56,6 +69,7 @@ def normalize_entry(raw: dict[str, Any]) -> dict[str, Any]:
     if isinstance(groups, str):
         groups = [part.strip() for part in groups.split(",") if part.strip()]
     equipment = list(raw.get("equipment") or [])
+    campus = normalize_campus(raw.get("campus"))
     return {
         "id": str(raw.get("id") or uuid4()),
         "teacher": teacher,
@@ -66,7 +80,9 @@ def normalize_entry(raw: dict[str, Any]) -> dict[str, Any]:
         "room_type": raw.get("room_type") or "без разницы",
         "capacity": raw.get("capacity"),
         "equipment": equipment,
-        "grid": _normalize_grid(raw.get("grid")),
+        "campus": campus,
+        "grid": _normalize_grid(raw.get("grid"), pairs=pairs_for_campus(campus)),
+        "blocked_reason": str(raw.get("blocked_reason") or "").strip(),
         "notes": str(raw.get("notes") or "").strip(),
         "updated_at": str(raw.get("updated_at") or _now()),
     }
@@ -187,6 +203,7 @@ def entries_summary(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "Дисциплина": item["discipline"],
                 "Тип": item["lesson_type"],
                 "Группы": ", ".join(item.get("groups") or []),
+                "Корпус": item.get("campus") or DEFAULT_CAMPUS,
                 "Аудитория": item.get("fixed_room") or "",
                 "Нельзя": sum(
                     1
@@ -202,6 +219,7 @@ def entries_summary(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 ),
                 "Обновлено": item.get("updated_at") or "",
                 "Заметка": item.get("notes") or "",
+                "Причина запретов": item.get("blocked_reason") or "",
             }
         )
     return rows

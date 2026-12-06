@@ -8,7 +8,9 @@ import pandas as pd
 import streamlit as st
 
 from app.wishes_catalog import (
+    CAMPUSES,
     DAYS,
+    DEFAULT_CAMPUS,
     DEFAULT_CATALOG_PATH,
     EQUIPMENT,
     LESSON_TYPES,
@@ -16,9 +18,8 @@ from app.wishes_catalog import (
     ROOM_TYPES,
     ROOT,
     SLOT_BLOCKED,
+    SLOT_DISPLAY_OPTIONS,
     SLOT_EMPTY,
-    SLOT_OPTIONS,
-    SLOT_WANTED,
     USER_CATALOG_PATH,
     assignment_label,
     build_catalog_from_excels,
@@ -26,7 +27,9 @@ from app.wishes_catalog import (
     ensure_discipline,
     ensure_groups,
     load_catalog,
+    normalize_campus,
     normalize_lesson_type,
+    pairs_for_campus,
     save_catalog,
     split_groups,
     teacher_entry,
@@ -34,7 +37,6 @@ from app.wishes_catalog import (
     upsert_teacher,
 )
 from app.wishes_export import (
-    apply_preset,
     editor_rows_from_grid,
     empty_grid,
     export_wishes_xlsx,
@@ -61,6 +63,8 @@ def _init_state() -> None:
         st.session_state["wish_grid"] = empty_grid()
     if "wish_form_key" not in st.session_state:
         st.session_state["wish_form_key"] = 0
+    if "wish_grid_revision" not in st.session_state:
+        st.session_state["wish_grid_revision"] = 0
     if "wish_defaults" not in st.session_state:
         st.session_state["wish_defaults"] = {}
     if "wish_context" not in st.session_state:
@@ -98,6 +102,62 @@ def _equipment_labels_from_codes(codes: list[str]) -> list[str]:
     return result
 
 
+def _assignment_key(discipline: str, lesson_type: str) -> tuple[str, str]:
+    return (
+        str(discipline or "").strip().casefold(),
+        str(lesson_type or "").strip().casefold(),
+    )
+
+
+def _visible_grid(
+    grid: dict[str, dict[int, str]],
+    pairs: list[int],
+) -> dict[str, dict[int, str]]:
+    return {
+        day: {
+            pair: (grid.get(day) or {}).get(pair, SLOT_EMPTY)
+            for pair in pairs
+        }
+        for day in DAYS
+    }
+
+
+def _blocked_count(grid: dict[str, dict[int, str]], pairs: list[int]) -> int:
+    return sum(
+        1
+        for day in DAYS
+        for pair in pairs
+        if (grid.get(day) or {}).get(pair) == SLOT_BLOCKED
+    )
+
+
+def _target_entry_draft(
+    *,
+    teacher: str,
+    target: dict[str, Any],
+    existing: dict[str, Any] | None,
+    grid: dict[str, dict[int, str]],
+    campus: str,
+    blocked_reason: str,
+) -> dict[str, Any]:
+    """Черновик для другой дисциплины: меняем только время, корпус и причину."""
+    existing = existing or {}
+    return {
+        "teacher": teacher,
+        "discipline": target.get("discipline") or existing.get("discipline") or "",
+        "lesson_type": target.get("lesson_type") or existing.get("lesson_type") or "",
+        "groups": list(existing.get("groups") or target.get("groups") or []),
+        "fixed_room": existing.get("fixed_room") or None,
+        "room_type": existing.get("room_type") or "без разницы",
+        "capacity": existing.get("capacity"),
+        "equipment": list(existing.get("equipment") or []),
+        "campus": campus,
+        "grid": grid,
+        "blocked_reason": blocked_reason,
+        "notes": existing.get("notes") or "",
+    }
+
+
 def _load_context_into_form(
     *,
     teacher: str,
@@ -124,6 +184,8 @@ def _load_context_into_form(
             "room_type": saved.get("room_type") or "без разницы",
             "capacity": int(saved.get("capacity") or 0),
             "equipment": _equipment_labels_from_codes(list(saved.get("equipment") or [])),
+            "campus": normalize_campus(saved.get("campus")),
+            "blocked_reason": saved.get("blocked_reason") or "",
             "notes": saved.get("notes") or "",
         }
         st.session_state["wish_is_edit"] = True
@@ -135,6 +197,8 @@ def _load_context_into_form(
             "room_type": "без разницы",
             "capacity": 0,
             "equipment": [],
+            "campus": DEFAULT_CAMPUS,
+            "blocked_reason": "",
             "notes": "",
         }
         st.session_state["wish_is_edit"] = False
@@ -330,74 +394,36 @@ def render_wishes_page() -> None:
             key=f"wish_equipment_{form_key}",
         )
 
+    campus_default = normalize_campus(defaults.get("campus"))
+    campus = st.selectbox(
+        "Корпус",
+        options=CAMPUSES,
+        index=CAMPUSES.index(campus_default),
+        key=f"wish_campus_{form_key}",
+        help="Для Куйбышева доступно 6 пар, для Тургенева — 7.",
+    )
+    pairs = pairs_for_campus(campus)
+
     st.subheader("Когда нельзя / когда желательно")
     st.caption(
-        f"**{SLOT_BLOCKED}** — жёсткий запрет · **{SLOT_WANTED}** — мягкое предпочтение · "
-        f"**{SLOT_EMPTY}** — без ограничения"
+        "**✕** — не могу вести пару · **✓** — предпочтительное время · "
+        "**—** — могу, но без предпочтения"
     )
 
-    with st.expander("Быстрые правила", expanded=False):
-        c1, c2 = st.columns(2)
-        with c1:
-            forbid_days = st.multiselect(
-                "Весь день нельзя",
-                options=DAYS,
-                key=f"preset_forbid_{form_key}",
-            )
-            prefer_days = st.multiselect(
-                "Предпочтительные дни",
-                options=DAYS,
-                key=f"preset_prefer_{form_key}",
-            )
-        with c2:
-            min_pair = st.selectbox(
-                "Не раньше пары",
-                options=["—", *PAIRS],
-                key=f"preset_min_{form_key}",
-            )
-            max_pair = st.selectbox(
-                "Не позже пары",
-                options=["—", *PAIRS],
-                key=f"preset_max_{form_key}",
-            )
-            day_part = st.selectbox(
-                "Часть дня (желательно)",
-                options=["—", "утро", "день", "вечер"],
-                key=f"preset_part_{form_key}",
-            )
-        if st.button("Применить быстрые правила к сетке", key=f"preset_apply_{form_key}"):
-            st.session_state["wish_grid"] = apply_preset(
-                st.session_state["wish_grid"],
-                forbidden_days=forbid_days,
-                preferred_days=prefer_days,
-                min_pair=None if min_pair == "—" else int(min_pair),
-                max_pair=None if max_pair == "—" else int(max_pair),
-                day_part=None if day_part == "—" else day_part,
-            )
-            st.rerun()
-
-    b1, b2, b3 = st.columns(3)
-    if b1.button("Очистить сетку", key=f"grid_clear_{form_key}"):
-        st.session_state["wish_grid"] = empty_grid()
-        st.rerun()
-    if b2.button("Все дни: нельзя вечер (5–6)", key=f"grid_evening_{form_key}"):
-        grid = st.session_state["wish_grid"]
-        for day in DAYS:
-            grid[day][5] = SLOT_BLOCKED
-            grid[day][6] = SLOT_BLOCKED
-        st.session_state["wish_grid"] = grid
-        st.rerun()
-    if b3.button("Суббота целиком нельзя", key=f"grid_sat_{form_key}"):
-        grid = st.session_state["wish_grid"]
-        for pair in PAIRS:
-            grid["суббота"][pair] = SLOT_BLOCKED
-        st.session_state["wish_grid"] = grid
+    if st.button("Очистить сетку", key=f"grid_clear_{form_key}"):
+        st.session_state["wish_grid"] = empty_grid(pairs=pairs)
+        st.session_state["wish_grid_revision"] = (
+            int(st.session_state.get("wish_grid_revision") or 0) + 1
+        )
         st.rerun()
 
-    grid_df = pd.DataFrame(editor_rows_from_grid(st.session_state["wish_grid"]))
+    grid_revision = int(st.session_state.get("wish_grid_revision") or 0)
+    grid_df = pd.DataFrame(
+        editor_rows_from_grid(st.session_state["wish_grid"], pairs=pairs)
+    )
     edited = st.data_editor(
         grid_df,
-        key=f"wish_grid_editor_{form_key}",
+        key=f"wish_grid_editor_{form_key}_{campus}_{grid_revision}",
         hide_index=True,
         use_container_width=True,
         disabled=["День"],
@@ -406,22 +432,116 @@ def render_wishes_page() -> None:
             **{
                 str(pair): st.column_config.SelectboxColumn(
                     f"{pair}",
-                    options=SLOT_OPTIONS,
+                    options=SLOT_DISPLAY_OPTIONS,
                     required=True,
                     width="small",
                 )
-                for pair in PAIRS
+                for pair in pairs
             },
         },
     )
-    st.session_state["wish_grid"] = grid_from_editor_rows(edited.to_dict("records"))
+    visible_grid = grid_from_editor_rows(
+        edited.to_dict("records"),
+        pairs=pairs,
+    )
+    current_grid = {
+        day: dict(st.session_state["wish_grid"].get(day) or {})
+        for day in DAYS
+    }
+    for day in DAYS:
+        for pair in pairs:
+            current_grid.setdefault(day, {})[pair] = visible_grid[day][pair]
+    st.session_state["wish_grid"] = current_grid
+    form_grid = _visible_grid(current_grid, pairs)
+    blocked_count = _blocked_count(form_grid, pairs)
+
+    blocked_reason = ""
+    if blocked_count:
+        blocked_reason = st.text_area(
+            "Причина, по которой вы не можете вести пары в отмеченное время (обязательно)",
+            value=str(defaults.get("blocked_reason") or ""),
+            key=f"wish_blocked_reason_{form_key}",
+            placeholder="Например: в это время работаю в другом корпусе / по состоянию здоровья",
+        )
 
     notes = st.text_area(
-        "Заметка для диспетчера (программа не читает)",
+        "Заметка для составителя (программа не читает)",
         value=str(defaults.get("notes") or ""),
         key=f"wish_notes_{form_key}",
         placeholder="Например: в остальное время — на усмотрение",
     )
+
+    current_key = _assignment_key(discipline, lesson_type)
+    other_assignments = [
+        item
+        for item in assignments
+        if _assignment_key(item.get("discipline"), item.get("lesson_type")) != current_key
+    ]
+    apply_to_all = st.checkbox(
+        "Применить это время ко всем дисциплинам преподавателя",
+        key=f"wish_apply_all_{form_key}",
+        disabled=not other_assignments,
+        help="Сетка времени, корпус и причина запретов будут скопированы на другие дисциплины.",
+    )
+    selected_targets: list[dict[str, Any]] = []
+    if other_assignments:
+        if apply_to_all:
+            selected_targets = list(other_assignments)
+            st.caption(
+                "Время будет применено ко всем дисциплинам преподавателя: "
+                + ", ".join(
+                    f"{item.get('discipline')} · {item.get('lesson_type')}"
+                    for item in other_assignments
+                )
+            )
+        else:
+            target_labels = [assignment_label(item) for item in other_assignments]
+            chosen_labels = st.multiselect(
+                "Дополнительно применить к дисциплинам",
+                options=target_labels,
+                key=f"wish_apply_targets_{form_key}",
+                help="Оставьте пустым, чтобы сохранить только текущую дисциплину.",
+            )
+            selected_targets = [
+                item
+                for label, item in zip(target_labels, other_assignments)
+                if label in chosen_labels
+            ]
+    else:
+        st.caption("У преподавателя нет других дисциплин для применения этой таблицы.")
+
+    conflicts: list[dict[str, Any]] = []
+    seen_target_keys: set[tuple[str, str]] = set()
+    for item in selected_targets:
+        target_key = _assignment_key(item.get("discipline"), item.get("lesson_type"))
+        if target_key in seen_target_keys:
+            continue
+        seen_target_keys.add(target_key)
+        saved = find_entry(
+            _entries(),
+            teacher=teacher,
+            discipline=str(item.get("discipline") or ""),
+            lesson_type=str(item.get("lesson_type") or ""),
+        )
+        if saved is not None:
+            conflicts.append(saved)
+
+    overwrite_confirmed = True
+    if conflicts:
+        conflict_lines = "\n".join(
+            f"- {item['discipline']} · {item['lesson_type']}"
+            for item in conflicts
+        )
+        st.warning(
+            "Применение перезапишет время, корпус и причину запретов "
+            "в уже сохранённых анкетах:\n"
+            f"{conflict_lines}\n\n"
+            "Остальные поля (группы, аудитория, оснащение и заметки) сохранятся."
+        )
+        overwrite_confirmed = st.checkbox(
+            "Подтверждаю перезапись сохранённых анкет",
+            key=f"wish_overwrite_confirm_{form_key}",
+        )
 
     save_label = "Сохранить изменения" if st.session_state.get("wish_is_edit") else "Сохранить анкету"
     c_save, c_del = st.columns([2, 1])
@@ -430,12 +550,20 @@ def render_wishes_page() -> None:
             st.error("Нужны преподаватель, дисциплина и тип занятия.")
         elif not groups:
             st.error("Укажите хотя бы одну группу.")
+        elif blocked_count and not blocked_reason.strip():
+            st.error(
+                "Вы отметили время как «не могу» (✕). Укажите причину, "
+                "по которой не можете вести пары в это время."
+            )
+        elif conflicts and not overwrite_confirmed:
+            st.error("Подтвердите перезапись уже сохранённых анкет.")
         else:
             equipment_codes = [
                 item["code"]
                 for item in EQUIPMENT
                 if item["label"] in equipment
             ]
+            clean_reason = blocked_reason.strip() if blocked_count else ""
             draft = {
                 "teacher": teacher,
                 "discipline": discipline,
@@ -445,37 +573,67 @@ def render_wishes_page() -> None:
                 "room_type": room_type,
                 "capacity": int(capacity) if capacity else None,
                 "equipment": equipment_codes,
-                "grid": {
-                    day: dict(pairs)
-                    for day, pairs in st.session_state["wish_grid"].items()
-                },
+                "campus": campus,
+                "grid": form_grid,
+                "blocked_reason": clean_reason,
                 "notes": notes.strip(),
             }
             updated = upsert_entry(_entries(), draft)
+            saved_drafts = [draft]
+            for target in selected_targets:
+                target_key = _assignment_key(
+                    target.get("discipline"),
+                    target.get("lesson_type"),
+                )
+                if target_key == current_key:
+                    continue
+                existing_entry = find_entry(
+                    updated,
+                    teacher=teacher,
+                    discipline=str(target.get("discipline") or ""),
+                    lesson_type=str(target.get("lesson_type") or ""),
+                )
+                target_draft = _target_entry_draft(
+                    teacher=teacher,
+                    target=target,
+                    existing=existing_entry,
+                    grid=form_grid,
+                    campus=campus,
+                    blocked_reason=clean_reason,
+                )
+                if not target_draft["discipline"] or not target_draft["lesson_type"]:
+                    continue
+                updated = upsert_entry(updated, target_draft)
+                saved_drafts.append(target_draft)
             _set_entries(updated)
 
-            catalog = ensure_discipline(catalog, discipline)
-            catalog = ensure_groups(catalog, groups)
-            existing = teacher_entry(catalog, teacher)
-            assignments_list = list((existing or {}).get("assignments") or [])
-            key = (discipline, lesson_type)
-            found = False
-            for item in assignments_list:
-                if (item["discipline"], item["lesson_type"]) == key:
-                    item["groups"] = sorted(
-                        set(item.get("groups") or []) | set(groups),
-                        key=str.casefold,
+            catalog = _catalog()
+            existing_teacher = teacher_entry(catalog, teacher)
+            assignments_list = list(
+                (existing_teacher or {}).get("assignments") or []
+            )
+            for item in saved_drafts:
+                catalog = ensure_discipline(catalog, item["discipline"])
+                catalog = ensure_groups(catalog, item["groups"])
+                key = (item["discipline"], item["lesson_type"])
+                found = False
+                for assignment in assignments_list:
+                    if (assignment["discipline"], assignment["lesson_type"]) == key:
+                        assignment["groups"] = sorted(
+                            set(assignment.get("groups") or [])
+                            | set(item["groups"]),
+                            key=str.casefold,
+                        )
+                        found = True
+                        break
+                if not found:
+                    assignments_list.append(
+                        {
+                            "discipline": item["discipline"],
+                            "lesson_type": item["lesson_type"],
+                            "groups": list(item["groups"]),
+                        }
                     )
-                    found = True
-                    break
-            if not found:
-                assignments_list.append(
-                    {
-                        "discipline": discipline,
-                        "lesson_type": lesson_type,
-                        "groups": groups,
-                    }
-                )
             catalog = upsert_teacher(catalog, name=teacher, assignments=assignments_list)
             _set_catalog(catalog)
             save_catalog(catalog)
@@ -486,11 +644,13 @@ def render_wishes_page() -> None:
                 "room_type": room_type,
                 "capacity": int(capacity) if capacity else 0,
                 "equipment": list(equipment),
+                "campus": campus,
+                "blocked_reason": clean_reason,
                 "notes": notes.strip(),
             }
             st.success(
-                "Сохранено. Анкета доступна на вкладке «Все анкеты» и кнопкой "
-                "«Подтянуть актуальную анкету» при сборке расписания."
+                f"Сохранено анкет: {len(saved_drafts)}. Анкеты доступны на вкладке "
+                "«Все анкеты» и кнопкой «Подтянуть актуальную анкету» при сборке расписания."
             )
             st.rerun()
 
@@ -507,7 +667,8 @@ def render_wishes_page() -> None:
         _set_entries(updated)
         st.session_state["wish_context"] = ""
         st.session_state["wish_is_edit"] = False
-        st.session_state["wish_grid"] = empty_grid()
+        st.session_state["wish_grid"] = empty_grid(pairs=pairs)
+        st.session_state["wish_defaults"] = {}
         st.session_state["wish_form_key"] = form_key + 1
         st.warning("Анкета удалена.")
         st.rerun()
@@ -566,14 +727,21 @@ def render_all_wishes_page() -> None:
     chosen = filtered[labels.index(chosen_label)]
     st.write(
         f"**Группы:** {', '.join(chosen.get('groups') or []) or '—'}  \n"
+        f"**Корпус:** {chosen.get('campus') or DEFAULT_CAMPUS}  \n"
         f"**Аудитория:** {chosen.get('fixed_room') or 'не закреплена'}  \n"
         f"**Вид:** {chosen.get('room_type') or 'без разницы'}  \n"
         f"**Обновлено:** {chosen.get('updated_at') or '—'}"
     )
+    if chosen.get("blocked_reason"):
+        st.warning(f"Причина запретов: {chosen['blocked_reason']}")
     if chosen.get("notes"):
         st.info(f"Заметка: {chosen['notes']}")
+    chosen_pairs = pairs_for_campus(chosen.get("campus"))
     st.dataframe(
-        editor_rows_from_grid(chosen.get("grid") or empty_grid()),
+        editor_rows_from_grid(
+            chosen.get("grid") or empty_grid(pairs=chosen_pairs),
+            pairs=chosen_pairs,
+        ),
         hide_index=True,
         use_container_width=True,
     )
@@ -587,6 +755,7 @@ def render_all_wishes_page() -> None:
             "discipline": chosen["discipline"],
             "lesson_type": chosen["lesson_type"],
             "groups": list(chosen.get("groups") or []),
+            "campus": chosen.get("campus") or DEFAULT_CAMPUS,
         }
         st.session_state["wish_context"] = ""  # принудительно перезагрузить форму
         st.rerun()

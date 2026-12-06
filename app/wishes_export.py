@@ -18,7 +18,10 @@ from app.wishes_catalog import (
     PAIRS,
     ROOT,
     SLOT_BLOCKED,
+    SLOT_DISPLAY,
+    SLOT_EMPTY,
     SLOT_WANTED,
+    pairs_for_campus,
     split_groups,
 )
 
@@ -105,8 +108,9 @@ def build_headers(*, include_pair_7: bool = True) -> list[str]:
     )
 
 
-def empty_grid() -> dict[str, dict[int, str]]:
-    return {day: {pair: "—" for pair in PAIRS} for day in DAYS}
+def empty_grid(pairs: list[int] | None = None) -> dict[str, dict[int, str]]:
+    pair_numbers = list(pairs or PAIRS)
+    return {day: {pair: SLOT_EMPTY for pair in pair_numbers} for day in DAYS}
 
 
 def apply_preset(
@@ -153,29 +157,38 @@ def apply_preset(
     return result
 
 
-def grid_from_editor_rows(rows: list[dict[str, Any]]) -> dict[str, dict[int, str]]:
-    grid = empty_grid()
+def grid_from_editor_rows(
+    rows: list[dict[str, Any]],
+    *,
+    pairs: list[int] | None = None,
+) -> dict[str, dict[int, str]]:
+    grid = empty_grid(pairs=pairs)
     for row in rows:
         day = str(row.get("День") or "").strip().casefold()
         if day not in grid:
             continue
-        for pair in PAIRS:
-            value = str(row.get(str(pair)) or "—").strip().casefold()
-            if value in {SLOT_BLOCKED, "✕", "x", "нельзя"}:
+        for pair in grid[day]:
+            value = str(row.get(str(pair)) or SLOT_EMPTY).strip().casefold()
+            if value in {SLOT_BLOCKED, "✕", "x", "х", "нельзя"}:
                 grid[day][pair] = SLOT_BLOCKED
             elif value in {SLOT_WANTED, "✓", "желательно", "хочу"}:
                 grid[day][pair] = SLOT_WANTED
             else:
-                grid[day][pair] = "—"
+                grid[day][pair] = SLOT_EMPTY
     return grid
 
 
-def editor_rows_from_grid(grid: dict[str, dict[int, str]]) -> list[dict[str, Any]]:
+def editor_rows_from_grid(
+    grid: dict[str, dict[int, str]],
+    *,
+    pairs: list[int] | None = None,
+) -> list[dict[str, Any]]:
     rows = []
     for day in DAYS:
         row: dict[str, Any] = {"День": day}
-        for pair in PAIRS:
-            row[str(pair)] = grid.get(day, {}).get(pair, "—")
+        for pair in pairs or PAIRS:
+            status = grid.get(day, {}).get(pair, SLOT_EMPTY)
+            row[str(pair)] = SLOT_DISPLAY.get(status, SLOT_EMPTY)
         rows.append(row)
     return rows
 
@@ -191,6 +204,34 @@ def _equipment_set(entry: dict[str, Any]) -> set[str]:
     return {str(item) for item in (entry.get("equipment") or [])}
 
 
+def _entry_pairs(entry: dict[str, Any]) -> list[int]:
+    return pairs_for_campus(entry.get("campus"))
+
+
+def _entry_uses_pair_7(entry: dict[str, Any]) -> bool:
+    if 7 in _entry_pairs(entry):
+        return True
+    grid = entry.get("grid") or {}
+    for pairs in grid.values():
+        if not isinstance(pairs, dict):
+            continue
+        for pair in (7, "7"):
+            if pair in pairs and pairs[pair] != SLOT_EMPTY:
+                return True
+    return False
+
+
+def _comments_text(entry: dict[str, Any]) -> str:
+    parts = []
+    notes = str(entry.get("notes") or "").strip()
+    reason = str(entry.get("blocked_reason") or "").strip()
+    if notes:
+        parts.append(notes)
+    if reason:
+        parts.append(f"Причина запретов: {reason}")
+    return "\n".join(parts)
+
+
 def wish_entry_to_row(entry: dict[str, Any], headers: list[str]) -> list[Any]:
     """Строка в старом формате table3 (для совместимости)."""
     values = {header: None for header in headers}
@@ -204,7 +245,7 @@ def wish_entry_to_row(entry: dict[str, Any], headers: list[str]) -> list[Any]:
         values["Вид аудитории"] = room_type
     capacity = entry.get("capacity")
     values["Вместимость"] = capacity if capacity not in (None, "") else None
-    values["Другие комментарии"] = entry.get("notes") or None
+    values["Другие комментарии"] = _comments_text(entry) or None
 
     equipment = _equipment_set(entry)
     for item in EQUIPMENT:
@@ -212,10 +253,11 @@ def wish_entry_to_row(entry: dict[str, Any], headers: list[str]) -> list[Any]:
         if item["code"] in equipment or item["label"] in equipment:
             values[header] = "да"
 
-    grid = entry.get("grid") or empty_grid()
+    pairs = _entry_pairs(entry)
+    grid = entry.get("grid") or empty_grid(pairs=pairs)
     for day in DAYS:
-        for pair in PAIRS:
-            status = grid.get(day, {}).get(pair, "—")
+        for pair in pairs:
+            status = grid.get(day, {}).get(pair, SLOT_EMPTY)
             if status == SLOT_BLOCKED:
                 values[cannot_header(day, pair)] = f"{pair} пара"
             elif status == SLOT_WANTED:
@@ -237,24 +279,46 @@ def _style_header_row(sheet: Worksheet) -> None:
         cell.alignment = Alignment(wrap_text=True, vertical="center")
 
 
+def _ensure_wide_pair_columns(sheet: Worksheet, *, include_pair_7: bool) -> None:
+    """Дописать в шаблон недостающие колонки 7-й пары (для Тургенева)."""
+    if not include_pair_7:
+        return
+    headers = [cell.value for cell in sheet[1]]
+    missing = [header for header in slot_headers(include_pair_7=True) if header not in headers]
+    if not missing:
+        return
+    start = sheet.max_column + 1
+    for offset, header in enumerate(missing):
+        sheet.cell(row=1, column=start + offset, value=header)
+    _style_header_row(sheet)
+
+
 def _append_styled_row(sheet: Worksheet, values: list[Any]) -> None:
     sheet.append(values)
     for cell in sheet[sheet.max_row]:
         cell.font = copy(DATA_FONT)
 
 
-def _forbidden_days_from_grid(grid: dict[str, dict[int, str]]) -> set[str]:
+def _forbidden_days_from_grid(
+    grid: dict[str, dict[int, str]],
+    pairs: list[int] | None = None,
+) -> set[str]:
     blocked = set()
+    pair_numbers = list(pairs or PAIRS)
     for day in DAYS:
-        if all(grid.get(day, {}).get(pair) == SLOT_BLOCKED for pair in PAIRS):
+        if all(grid.get(day, {}).get(pair) == SLOT_BLOCKED for pair in pair_numbers):
             blocked.add(day)
     return blocked
 
 
-def _preferred_days_from_grid(grid: dict[str, dict[int, str]]) -> set[str]:
+def _preferred_days_from_grid(
+    grid: dict[str, dict[int, str]],
+    pairs: list[int] | None = None,
+) -> set[str]:
     preferred = set()
+    pair_numbers = list(pairs or PAIRS)
     for day in DAYS:
-        if any(grid.get(day, {}).get(pair) == SLOT_WANTED for pair in PAIRS):
+        if any(grid.get(day, {}).get(pair) == SLOT_WANTED for pair in pair_numbers):
             preferred.add(day)
     return preferred
 
@@ -263,9 +327,10 @@ def _fill_anketa(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
     headers = [cell.value for cell in sheet[1]]
     _clear_data_rows(sheet)
     for entry in entries:
-        grid = entry.get("grid") or empty_grid()
-        forbidden = _forbidden_days_from_grid(grid)
-        preferred = _preferred_days_from_grid(grid)
+        pairs = _entry_pairs(entry)
+        grid = entry.get("grid") or empty_grid(pairs=pairs)
+        forbidden = _forbidden_days_from_grid(grid, pairs)
+        preferred = _preferred_days_from_grid(grid, pairs)
         equipment = _equipment_set(entry)
         values_map: dict[str, Any] = {
             "ФИО": entry.get("teacher"),
@@ -279,6 +344,7 @@ def _fill_anketa(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
                 else None
             ),
             "Мин. вместимость": entry.get("capacity") or None,
+            "Другие комментарии": _comments_text(entry) or None,
         }
         for code, column in ANKETA_EQUIPMENT_COLUMNS.items():
             label = next((item["label"] for item in EQUIPMENT if item["code"] == code), "")
@@ -297,10 +363,11 @@ def _fill_grid_long(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
     _clear_data_rows(sheet)
     for entry in entries:
         groups_text = _groups_text(entry)
-        grid = entry.get("grid") or empty_grid()
+        pairs = _entry_pairs(entry)
+        grid = entry.get("grid") or empty_grid(pairs=pairs)
         for day in DAYS:
-            for pair in PAIRS:
-                status = grid.get(day, {}).get(pair, "—")
+            for pair in pairs:
+                status = grid.get(day, {}).get(pair, SLOT_EMPTY)
                 if status in {SLOT_BLOCKED, SLOT_WANTED}:
                     _append_styled_row(
                         sheet,
@@ -329,10 +396,11 @@ def _fill_grid_wide(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
             "Тип занятия": entry.get("lesson_type"),
             "Группы": _groups_text(entry),
         }
-        grid = entry.get("grid") or empty_grid()
+        pairs = _entry_pairs(entry)
+        grid = entry.get("grid") or empty_grid(pairs=pairs)
         for day in DAYS:
-            for pair in PAIRS:
-                status = grid.get(day, {}).get(pair, "—")
+            for pair in pairs:
+                status = grid.get(day, {}).get(pair, SLOT_EMPTY)
                 if status == SLOT_BLOCKED:
                     values_map[cannot_header(day, pair)] = f"{pair} пара"
                 elif status == SLOT_WANTED:
@@ -344,7 +412,7 @@ def _fill_grid_wide(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
 def _fill_notes(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
     _clear_data_rows(sheet)
     for entry in entries:
-        note = (entry.get("notes") or "").strip()
+        note = _comments_text(entry)
         if not note:
             continue
         _append_styled_row(
@@ -362,6 +430,10 @@ def _export_from_template(entries: list[dict[str, Any]], template: Path) -> byte
     workbook = load_workbook(template)
     _fill_anketa(workbook["Анкета"], entries)
     _fill_grid_long(workbook["Сетка"], entries)
+    _ensure_wide_pair_columns(
+        workbook["Сетка_широкая"],
+        include_pair_7=any(_entry_uses_pair_7(entry) for entry in entries),
+    )
     _fill_grid_wide(workbook["Сетка_широкая"], entries)
     _fill_notes(workbook["Заметки"], entries)
     # Инструкция и Справка_поля остаются как в шаблоне
@@ -415,7 +487,7 @@ def _export_fallback_workbook(entries: list[dict[str, Any]]) -> bytes:
         "Дисциплина",
         "Тип занятия",
         "Группы",
-        *slot_headers(include_pair_7=False),
+        *slot_headers(include_pair_7=any(_entry_uses_pair_7(entry) for entry in entries)),
     ]
     wide.append(wide_headers)
     _style_header_row(wide)
