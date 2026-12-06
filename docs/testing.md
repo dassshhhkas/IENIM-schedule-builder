@@ -33,7 +33,7 @@ Windows (PowerShell):
 Конфиг pytest: секция `[tool.pytest.ini_options]` в `pyproject.toml`  
 (`testpaths = ["tests"]`, `pythonpath = ["."]`, тихий режим `-q`).
 
-Ожидаемый результат на актуальном дереве: **41 passed** в каталоге `tests/`, время порядка 1–2 с (без полного прогона солвера на реальном наборе данных).
+Ожидаемый результат на актуальном дереве: **44 passed** в каталоге `tests/`, время порядка 1–2 с (без полного прогона солвера на реальном наборе данных).
 
 ---
 
@@ -62,9 +62,9 @@ Windows (PowerShell):
 | Парсер: подгруппы и sport | `test_parser_instances.py` | 5 | `parser/importer.py` |
 | Человекочитаемый отчёт | `test_report_present.py` | 7 | `app/report_present.py` |
 | Excel-экспорт | `test_exporter.py` | 1 | `exporter.py` |
-| Анкеты преподавателей | `test_wishes.py` | 8 | `app/wishes_catalog.py`, `app/wishes_store.py`, `app/wishes_export.py`, `parser/importer.py` |
+| Анкеты преподавателей | `test_wishes.py` | 11 | `app/wishes_catalog.py`, `app/wishes_store.py`, `app/wishes_export.py`, `parser/importer.py` |
 | Smoke солвера | `test_solver_smoke.py` | 7 | `solve_schedule`, нормализация week/duration |
-| **Итого** | | **41** | |
+| **Итого** | | **44** | |
 
 ### 3.2. Солвер — ограничения и адаптер
 

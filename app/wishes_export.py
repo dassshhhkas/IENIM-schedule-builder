@@ -22,7 +22,10 @@ from app.wishes_catalog import (
     SLOT_ALLOWED,
     SLOT_BLOCKED,
     SLOT_DISCOURAGED,
+    SLOT_DISPLAY,
+    SLOT_EMPTY,
     SLOT_WANTED,
+    pairs_for_campus,
     split_groups,
 )
 
@@ -108,16 +111,23 @@ def build_headers(*, include_pair_7: bool = True) -> list[str]:
     )
 
 
-def empty_grid(pair_count: int = 6) -> dict[str, dict[int, str]]:
-    pairs = [pair for pair in PAIRS_WITH_SEVEN if pair <= pair_count]
-    return {day: {pair: SLOT_ALLOWED for pair in pairs} for day in DAYS}
+def empty_grid(
+    pair_count: int | None = None,
+    *,
+    pairs: list[int] | None = None,
+) -> dict[str, dict[int, str]]:
+    pair_numbers = list(pairs) if pairs is not None else [
+        pair for pair in PAIRS_WITH_SEVEN
+        if pair <= (pair_count if pair_count is not None else 6)
+    ]
+    return {day: {pair: SLOT_ALLOWED for pair in pair_numbers} for day in DAYS}
 
 
 def normalize_slot_status(value: object) -> str:
     text = str(value or "").strip().casefold()
-    if text in {SLOT_BLOCKED, "✕", "x"}:
+    if text in {SLOT_BLOCKED, "✕", "x", "х", "🔴"}:
         return SLOT_BLOCKED
-    if text in {SLOT_DISCOURAGED, "желательно", "хочу", "✓"}:
+    if text in {SLOT_DISCOURAGED, "желательно", "хочу", "✓", "🟡"}:
         return SLOT_DISCOURAGED
     return SLOT_ALLOWED
 
@@ -167,43 +177,52 @@ def apply_preset(
 
 
 def grid_from_editor_rows(
-    rows: list[dict[str, Any]], pair_count: int | None = None
+    rows: list[dict[str, Any]],
+    pair_count: int | None = None,
+    *,
+    pairs: list[int] | None = None,
 ) -> dict[str, dict[int, str]]:
-    if pair_count is None:
+    if pairs is None and pair_count is None:
         pair_count = max(
             (int(key) for row in rows for key in row if str(key).isdigit()),
             default=6,
         )
-    grid = empty_grid(pair_count)
+    pair_numbers = list(pairs) if pairs is not None else [
+        pair for pair in PAIRS_WITH_SEVEN if pair <= pair_count
+    ]
+    grid = empty_grid(pairs=pair_numbers)
     for row in rows:
         day = str(row.get("День") or "").strip().casefold()
         if day not in grid:
             continue
         for pair in grid[day]:
-            value = str(row.get(str(pair)) or SLOT_ALLOWED).strip().casefold()
-            if value in {SLOT_BLOCKED, "✕", "x", "нельзя"}:
-                grid[day][pair] = SLOT_BLOCKED
-            elif value in {SLOT_DISCOURAGED, "желательно", "хочу", "✓"}:
-                grid[day][pair] = SLOT_DISCOURAGED
-            else:
-                grid[day][pair] = SLOT_ALLOWED
+            grid[day][pair] = normalize_slot_status(row.get(str(pair)))
     return grid
 
 
 def editor_rows_from_grid(
-    grid: dict[str, dict[int, str]], pair_count: int | None = None
+    grid: dict[str, dict[int, str]],
+    pair_count: int | None = None,
+    *,
+    pairs: list[int] | None = None,
 ) -> list[dict[str, Any]]:
-    if pair_count is None:
+    if pairs is None and pair_count is None:
         pair_count = max(
             (int(pair) for pairs in grid.values() for pair in pairs),
             default=6,
         )
+    pair_numbers = list(pairs) if pairs is not None else [
+        pair for pair in PAIRS_WITH_SEVEN if pair <= pair_count
+    ]
     rows = []
     for day in DAYS:
         row: dict[str, Any] = {"День": day}
-        for pair in [pair for pair in PAIRS_WITH_SEVEN if pair <= pair_count]:
-            pairs = grid.get(day, {})
-            row[str(pair)] = pairs.get(pair, pairs.get(str(pair), SLOT_ALLOWED))
+        day_pairs = grid.get(day, {})
+        for pair in pair_numbers:
+            value = day_pairs.get(pair, day_pairs.get(str(pair), SLOT_ALLOWED))
+            row[str(pair)] = SLOT_DISPLAY.get(
+                normalize_slot_status(value), SLOT_DISPLAY[SLOT_ALLOWED]
+            )
         rows.append(row)
     return rows
 
@@ -217,6 +236,34 @@ def _groups_text(entry: dict[str, Any]) -> str:
 
 def _equipment_set(entry: dict[str, Any]) -> set[str]:
     return {str(item) for item in (entry.get("equipment") or [])}
+
+
+def _entry_pairs(entry: dict[str, Any]) -> list[int]:
+    return pairs_for_campus(entry.get("branch") or entry.get("campus"))
+
+
+def _entry_uses_pair_7(entry: dict[str, Any]) -> bool:
+    if 7 in _entry_pairs(entry):
+        return True
+    grid = entry.get("grid") or {}
+    for pairs in grid.values():
+        if not isinstance(pairs, dict):
+            continue
+        for pair in (7, "7"):
+            if pair in pairs and pairs[pair] != SLOT_EMPTY:
+                return True
+    return False
+
+
+def _comments_text(entry: dict[str, Any]) -> str:
+    parts = []
+    notes = str(entry.get("notes") or "").strip()
+    reason = str(entry.get("cannot_reason") or entry.get("blocked_reason") or "").strip()
+    if notes:
+        parts.append(notes)
+    if reason:
+        parts.append(f"Причина запретов: {reason}")
+    return "\n".join(parts)
 
 
 def wish_entry_to_row(entry: dict[str, Any], headers: list[str]) -> list[Any]:
@@ -233,7 +280,7 @@ def wish_entry_to_row(entry: dict[str, Any], headers: list[str]) -> list[Any]:
     capacity = entry.get("capacity")
     values["Вместимость"] = capacity if capacity not in (None, "") else None
     # Заметки — только лист «Заметки», в машиночитаемые колонки не пишем.
-    values["Другие комментарии"] = None
+    values["Другие комментарии"] = _comments_text(entry) or None
 
     equipment = _equipment_set(entry)
     for item in EQUIPMENT:
@@ -241,10 +288,10 @@ def wish_entry_to_row(entry: dict[str, Any], headers: list[str]) -> list[Any]:
         if item["code"] in equipment or item["label"] in equipment:
             values[header] = "да"
 
-    grid = entry.get("grid") or empty_grid()
-    pair_count = 7 if entry.get("branch") == "Тургенева" else 6
+    pairs = _entry_pairs(entry)
+    grid = entry.get("grid") or empty_grid(pairs=pairs)
     for day in DAYS:
-        for pair in [p for p in PAIRS_WITH_SEVEN if p <= pair_count]:
+        for pair in pairs:
             status = normalize_slot_status(grid.get(day, {}).get(pair, SLOT_ALLOWED))
             if status == SLOT_BLOCKED:
                 values[cannot_header(day, pair)] = f"{pair} пара"
@@ -267,6 +314,20 @@ def _style_header_row(sheet: Worksheet) -> None:
         cell.alignment = Alignment(wrap_text=True, vertical="center")
 
 
+def _ensure_wide_pair_columns(sheet: Worksheet, *, include_pair_7: bool) -> None:
+    """Дописать в шаблон недостающие колонки 7-й пары (для Тургенева)."""
+    if not include_pair_7:
+        return
+    headers = [cell.value for cell in sheet[1]]
+    missing = [header for header in slot_headers(include_pair_7=True) if header not in headers]
+    if not missing:
+        return
+    start = sheet.max_column + 1
+    for offset, header in enumerate(missing):
+        sheet.cell(row=1, column=start + offset, value=header)
+    _style_header_row(sheet)
+
+
 def _append_styled_row(sheet: Worksheet, values: list[Any]) -> None:
     # Cells added by openpyxl already use the workbook's normal data font.
     # Avoid assigning a Font object to every cell: the wide grid can contain
@@ -274,21 +335,30 @@ def _append_styled_row(sheet: Worksheet, values: list[Any]) -> None:
     sheet.append(values)
 
 
-def _forbidden_days_from_grid(grid: dict[str, dict[int, str]]) -> set[str]:
+def _forbidden_days_from_grid(
+    grid: dict[str, dict[int, str]],
+    pairs: list[int] | None = None,
+) -> set[str]:
     blocked = set()
-    pair_numbers = sorted({int(pair) for pairs in grid.values() for pair in pairs}) or PAIRS
+    pair_numbers = list(pairs) if pairs is not None else (
+        sorted({int(pair) for pairs in grid.values() for pair in pairs}) or PAIRS
+    )
     for day in DAYS:
         if all(grid.get(day, {}).get(pair) == SLOT_BLOCKED for pair in pair_numbers):
             blocked.add(day)
     return blocked
 
 
-def _preferred_days_from_grid(grid: dict[str, dict[int, str]]) -> set[str]:
+def _preferred_days_from_grid(
+    grid: dict[str, dict[int, str]],
+    pairs: list[int] | None = None,
+) -> set[str]:
     preferred = set()
+    pair_numbers = list(pairs or PAIRS)
     for day in DAYS:
         if any(
             grid.get(day, {}).get(pair) == SLOT_DISCOURAGED
-            for pair in PAIRS_WITH_SEVEN
+            for pair in pair_numbers
         ):
             preferred.add(day)
     return preferred
@@ -298,9 +368,10 @@ def _fill_anketa(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
     headers = [cell.value for cell in sheet[1]]
     _clear_data_rows(sheet)
     for entry in entries:
-        grid = entry.get("grid") or empty_grid()
-        forbidden = _forbidden_days_from_grid(grid)
-        preferred = _preferred_days_from_grid(grid)
+        pairs = _entry_pairs(entry)
+        grid = entry.get("grid") or empty_grid(pairs=pairs)
+        forbidden = _forbidden_days_from_grid(grid, pairs)
+        preferred = _preferred_days_from_grid(grid, pairs)
         equipment = _equipment_set(entry)
         values_map: dict[str, Any] = {
             "ФИО": entry.get("teacher"),
@@ -314,6 +385,7 @@ def _fill_anketa(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
                 else None
             ),
             "Мин. вместимость": entry.get("capacity") or None,
+            "Другие комментарии": _comments_text(entry) or None,
         }
         for code, column in ANKETA_EQUIPMENT_COLUMNS.items():
             label = next((item["label"] for item in EQUIPMENT if item["code"] == code), "")
@@ -334,10 +406,10 @@ def _fill_grid_long(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
     _clear_data_rows(sheet)
     for entry in entries:
         groups_text = _groups_text(entry)
-        grid = entry.get("grid") or empty_grid()
+        pairs = _entry_pairs(entry)
+        grid = entry.get("grid") or empty_grid(pairs=pairs)
         for day in DAYS:
-            pair_count = 7 if entry.get("branch") == "Тургенева" else 6
-            for pair in [p for p in PAIRS_WITH_SEVEN if p <= pair_count]:
+            for pair in pairs:
                 status = normalize_slot_status(grid.get(day, {}).get(pair, SLOT_ALLOWED))
                 # В длинную сетку пишем только ограничения и мягкие пожелания.
                 # Отсутствие строки означает «можно»; это сокращает Excel и ускоряет сохранение.
@@ -352,7 +424,7 @@ def _fill_grid_long(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
                             day,
                             pair,
                             status,
-                            entry.get("branch") or "Тургенева",
+                            entry.get("branch") or entry.get("campus") or "Тургенева",
                         ],
                     )
     if sheet.max_row >= 1:
@@ -379,10 +451,10 @@ def _fill_grid_wide(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
             "Тип занятия": entry.get("lesson_type"),
             "Группы": _groups_text(entry),
         }
-        grid = entry.get("grid") or empty_grid()
-        pair_count = 7 if entry.get("branch") == "Тургенева" else 6
+        pairs = _entry_pairs(entry)
+        grid = entry.get("grid") or empty_grid(pairs=pairs)
         for day in DAYS:
-            for pair in [p for p in PAIRS_WITH_SEVEN if p <= pair_count]:
+            for pair in pairs:
                 status = normalize_slot_status(grid.get(day, {}).get(pair, SLOT_ALLOWED))
                 if status == SLOT_BLOCKED:
                     values_map[cannot_header(day, pair)] = f"{pair} пара"
@@ -398,7 +470,7 @@ def _fill_notes(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
     _style_header_row(sheet)
     _clear_data_rows(sheet)
     for entry in entries:
-        note = (entry.get("notes") or "").strip()
+        note = _comments_text(entry)
         _append_styled_row(
             sheet,
             [
@@ -406,8 +478,8 @@ def _fill_notes(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
                 entry.get("discipline"),
                 entry.get("lesson_type"),
                 note or None,
-                (entry.get("cannot_reason") or "").strip() or None,
-                entry.get("branch") or "Тургенева",
+                (entry.get("cannot_reason") or entry.get("blocked_reason") or "").strip() or None,
+                entry.get("branch") or entry.get("campus") or "Тургенева",
             ],
         )
     sheet.column_dimensions["E"].width = 45
@@ -466,6 +538,10 @@ def _export_from_template(entries: list[dict[str, Any]], template: Path) -> byte
     workbook = load_workbook(template)
     _fill_anketa(workbook["Анкета"], entries)
     _fill_grid_long(workbook["Сетка"], entries)
+    _ensure_wide_pair_columns(
+        workbook["Сетка_широкая"],
+        include_pair_7=any(_entry_uses_pair_7(entry) for entry in entries),
+    )
     _fill_grid_wide(workbook["Сетка_широкая"], entries)
     _fill_notes(workbook["Заметки"], entries)
     teachers_sheet = _ensure_teachers_sheet(workbook)

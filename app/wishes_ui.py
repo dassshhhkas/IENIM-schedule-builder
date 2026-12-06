@@ -12,6 +12,7 @@ from teachers_fio import display_teacher_name
 from app.wishes_catalog import (
     CAMPUSES,
     DAYS,
+    DEFAULT_CAMPUS,
     DEFAULT_CATALOG_PATH,
     EQUIPMENT,
     LESSON_TYPES,
@@ -19,6 +20,7 @@ from app.wishes_catalog import (
     ROOM_TYPES,
     ROOT,
     SLOT_BLOCKED,
+    SLOT_DISPLAY_OPTIONS,
     SLOT_EMPTY,
     SLOT_ALLOWED,
     SLOT_DISCOURAGED,
@@ -30,7 +32,9 @@ from app.wishes_catalog import (
     ensure_discipline,
     ensure_groups,
     load_catalog,
+    normalize_campus,
     normalize_lesson_type,
+    pairs_for_campus,
     save_catalog,
     split_groups,
     teacher_entry,
@@ -95,6 +99,8 @@ def _init_state() -> None:
         st.session_state["wish_grid"] = empty_grid(7)
     if "wish_form_key" not in st.session_state:
         st.session_state["wish_form_key"] = 0
+    if "wish_grid_revision" not in st.session_state:
+        st.session_state["wish_grid_revision"] = 0
     if "wish_defaults" not in st.session_state:
         st.session_state["wish_defaults"] = {}
     if "wish_context" not in st.session_state:
@@ -169,6 +175,35 @@ def _equipment_labels_from_codes(codes: list[str]) -> list[str]:
     return result
 
 
+def _assignment_key(discipline: str, lesson_type: str) -> tuple[str, str]:
+    return (
+        str(discipline or "").strip().casefold(),
+        str(lesson_type or "").strip().casefold(),
+    )
+
+
+def _visible_grid(
+    grid: dict[str, dict[int, str]],
+    pairs: list[int],
+) -> dict[str, dict[int, str]]:
+    return {
+        day: {
+            pair: (grid.get(day) or {}).get(pair, SLOT_EMPTY)
+            for pair in pairs
+        }
+        for day in DAYS
+    }
+
+
+def _blocked_count(grid: dict[str, dict[int, str]], pairs: list[int]) -> int:
+    return sum(
+        1
+        for day in DAYS
+        for pair in pairs
+        if (grid.get(day) or {}).get(pair) == SLOT_BLOCKED
+    )
+
+
 def _load_context_into_form(
     *,
     teacher: str,
@@ -193,10 +228,10 @@ def _load_context_into_form(
         lesson_type=lesson_type,
     )
     if saved:
-        branch = (
-            draft.get("branch")
+        branch = normalize_campus(
+            draft.get("branch") or draft.get("campus")
             if draft and draft.get("time_saved")
-            else saved.get("branch") or "Тургенева"
+            else saved.get("branch") or saved.get("campus") or DEFAULT_CAMPUS
         )
         grid = (
             draft.get("grid")
@@ -221,17 +256,23 @@ def _load_context_into_form(
             "equipment": _equipment_labels_from_codes(list(room_defaults.get("equipment") or [])),
             "notes": (draft.get("notes") if draft else None) or saved.get("notes") or "",
             "branch": branch,
+            "campus": branch,
             "cannot_reason": (
                 draft.get("cannot_reason")
                 if draft and draft.get("time_saved")
-                else saved.get("cannot_reason") or ""
+                else saved.get("cannot_reason") or saved.get("blocked_reason") or ""
+            ),
+            "blocked_reason": (
+                draft.get("cannot_reason") or draft.get("blocked_reason") or ""
+                if draft and draft.get("time_saved")
+                else saved.get("cannot_reason") or saved.get("blocked_reason") or ""
             ),
         }
         st.session_state["wish_is_edit"] = True
         st.session_state["wish_grid_branch"] = branch
     elif draft:
         room_defaults = draft.get("room") or {}
-        branch = draft.get("branch") or "Тургенева"
+        branch = normalize_campus(draft.get("branch") or draft.get("campus") or DEFAULT_CAMPUS)
         st.session_state["wish_grid"] = {
             day: dict(pairs)
             for day, pairs in (
@@ -246,12 +287,14 @@ def _load_context_into_form(
             "equipment": _equipment_labels_from_codes(list(room_defaults.get("equipment") or [])),
             "notes": draft.get("notes") or "",
             "branch": branch,
-            "cannot_reason": draft.get("cannot_reason") or "",
+            "campus": branch,
+            "cannot_reason": draft.get("cannot_reason") or draft.get("blocked_reason") or "",
+            "blocked_reason": draft.get("cannot_reason") or draft.get("blocked_reason") or "",
         }
         st.session_state["wish_is_edit"] = False
         st.session_state["wish_grid_branch"] = branch
     else:
-        branch = "Тургенева"
+        branch = DEFAULT_CAMPUS
         st.session_state["wish_grid"] = empty_grid(CAMPUSES[branch])
         st.session_state["wish_defaults"] = {
             "groups": list(default_groups),
@@ -259,9 +302,13 @@ def _load_context_into_form(
             "room_type": "без разницы",
             "capacity": 0,
             "equipment": [],
+            "campus": branch,
+            "blocked_reason": "",
             "notes": "",
             "branch": branch,
+            "campus": branch,
             "cannot_reason": "",
+            "blocked_reason": "",
         }
         st.session_state["wish_is_edit"] = False
         st.session_state["wish_grid_branch"] = branch
@@ -718,7 +765,7 @@ def render_wishes_page() -> None:
     grid_rows = editor_rows_from_grid(st.session_state["wish_grid"], pair_count=pair_count)
     for row in grid_rows:
         for pair in range(1, pair_count + 1):
-            row[str(pair)] = status_to_color.get(row[str(pair)], "🟢")
+            row[str(pair)] = status_to_color.get(row[str(pair)], row[str(pair)])
     grid_df = pd.DataFrame(grid_rows)
     styled_grid = grid_df.style.map(
         _slot_cell_style,
@@ -904,8 +951,14 @@ def render_wishes_page() -> None:
                 )
                 source = draft if draft and draft.get("time_saved") else saved
                 source_grid = (source or {}).get("grid")
-                source_branch = (source or {}).get("branch") or "Тургенева"
-                source_reason = (source or {}).get("cannot_reason") or ""
+                source_branch = normalize_campus(
+                    (source or {}).get("branch") or (source or {}).get("campus") or DEFAULT_CAMPUS
+                )
+                source_reason = (
+                    (source or {}).get("cannot_reason")
+                    or (source or {}).get("blocked_reason")
+                    or ""
+                )
                 if (
                     not source
                     or source_branch != branch
@@ -941,7 +994,7 @@ def render_wishes_page() -> None:
                 cannot_reason = (
                     (draft or {}).get("cannot_reason")
                     if draft and draft.get("time_saved")
-                    else (saved or {}).get("cannot_reason")
+                    else (saved or {}).get("cannot_reason") or (saved or {}).get("blocked_reason")
                 ) or ""
                 missing = []
                 if not saved_room:
@@ -1020,8 +1073,8 @@ def render_wishes_page() -> None:
                         "capacity": room_values.get("capacity"),
                         "equipment": list(room_values.get("equipment") or []),
                         "grid": time_grid or empty_grid(),
-                        "branch": time_source.get("branch") or "Тургенева",
-                        "cannot_reason": time_source.get("cannot_reason") or "",
+                        "branch": time_source.get("branch") or time_source.get("campus") or DEFAULT_CAMPUS,
+                        "cannot_reason": time_source.get("cannot_reason") or time_source.get("blocked_reason") or "",
                         "notes": draft.get("notes") or saved.get("notes") or "",
                     })
                     catalog = ensure_discipline(catalog, assignment["discipline"])
@@ -1051,7 +1104,8 @@ def render_wishes_page() -> None:
         _set_entries(updated)
         st.session_state["wish_context"] = ""
         st.session_state["wish_is_edit"] = False
-        st.session_state["wish_grid"] = empty_grid()
+        st.session_state["wish_grid"] = empty_grid(pairs=pairs)
+        st.session_state["wish_defaults"] = {}
         st.session_state["wish_form_key"] = form_key + 1
         st.warning("Анкета удалена.")
         st.rerun()
@@ -1125,8 +1179,12 @@ def render_all_wishes_page() -> None:
         st.warning(f"Причина запрета для ручной проверки составителем: {chosen['cannot_reason']}")
     if chosen.get("notes"):
         st.info(f"Заметка: {chosen['notes']}")
+    chosen_pairs = pairs_for_campus(chosen.get("branch") or chosen.get("campus"))
     st.dataframe(
-        editor_rows_from_grid(chosen.get("grid") or empty_grid()),
+        editor_rows_from_grid(
+            chosen.get("grid") or empty_grid(pairs=chosen_pairs),
+            pairs=chosen_pairs,
+        ),
         hide_index=True,
         use_container_width=True,
     )
@@ -1140,6 +1198,7 @@ def render_all_wishes_page() -> None:
             "discipline": chosen["discipline"],
             "lesson_type": chosen["lesson_type"],
             "groups": list(chosen.get("groups") or []),
+            "campus": chosen.get("branch") or chosen.get("campus") or DEFAULT_CAMPUS,
         }
         st.session_state["wish_context"] = ""  # принудительно перезагрузить форму
         st.rerun()

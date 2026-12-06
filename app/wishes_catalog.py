@@ -21,6 +21,8 @@ LESSON_TYPES = ["лекция", "практика", "лабораторная"]
 ROOM_TYPES = ["м", "к", "лаб", "без разницы"]
 PAIRS = [1, 2, 3, 4, 5, 6]
 PAIRS_WITH_SEVEN = [*PAIRS, 7]
+PAIRS_KUYBYSHEVA = list(PAIRS)
+PAIRS_TURGENEVA = list(PAIRS_WITH_SEVEN)
 EQUIPMENT = [
     {"code": "board", "label": "Любая доска"},
     {"code": "whiteboard", "label": "Маркерная доска"},
@@ -38,6 +40,35 @@ SLOT_WANTED = SLOT_DISCOURAGED  # backwards-compatible name for the soft prefere
 SLOT_ALLOWED = "можно"
 SLOT_OPTIONS = [SLOT_BLOCKED, SLOT_DISCOURAGED, SLOT_ALLOWED]
 CAMPUSES = {"Тургенева": 7, "Куйбышева": 6}
+DEFAULT_CAMPUS = "Тургенева"
+CAMPUS_PAIRS = {
+    "Куйбышева": PAIRS_KUYBYSHEVA,
+    "Тургенева": PAIRS_TURGENEVA,
+}
+
+# Отображение в интерфейсе: внутренние значения остаются прежними,
+# чтобы не ломать парсер и выгрузку Excel.
+SLOT_DISPLAY_BLOCKED = "🔴"
+SLOT_DISPLAY_WANTED = "🟡"
+SLOT_DISPLAY_EMPTY = "🟢"
+SLOT_DISPLAY = {
+    SLOT_ALLOWED: SLOT_DISPLAY_EMPTY,
+    SLOT_BLOCKED: SLOT_DISPLAY_BLOCKED,
+    SLOT_DISCOURAGED: SLOT_DISPLAY_WANTED,
+}
+SLOT_DISPLAY_OPTIONS = [SLOT_DISPLAY_EMPTY, SLOT_DISPLAY_WANTED, SLOT_DISPLAY_BLOCKED]
+
+
+def normalize_campus(value: object) -> str:
+    text = str(value or "").strip().casefold()
+    for campus in CAMPUSES:
+        if campus.casefold() == text:
+            return campus
+    return DEFAULT_CAMPUS
+
+
+def pairs_for_campus(campus: object) -> list[int]:
+    return list(CAMPUS_PAIRS[normalize_campus(campus)])
 
 
 def empty_catalog() -> dict[str, Any]:
@@ -51,6 +82,7 @@ def empty_catalog() -> dict[str, Any]:
         "room_types": list(ROOM_TYPES),
         "days": list(DAYS),
         "pairs": list(PAIRS),
+        "campuses": list(CAMPUSES),
         "equipment": list(EQUIPMENT),
     }
 

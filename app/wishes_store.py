@@ -10,12 +10,14 @@ from typing import Any
 from uuid import uuid4
 
 from app.wishes_catalog import (
+    DEFAULT_CAMPUS,
     DAYS,
-    PAIRS_WITH_SEVEN,
     ROOT,
     SLOT_ALLOWED,
     SLOT_BLOCKED,
     SLOT_DISCOURAGED,
+    normalize_campus,
+    pairs_for_campus,
 )
 from app.wishes_export import empty_grid, export_wishes_xlsx
 
@@ -39,21 +41,23 @@ def _now() -> str:
 
 
 def _normalize_grid(
-    raw: dict[str, Any] | None, branch: str = "Тургенева"
+    raw: dict[str, Any] | None,
+    branch: str = DEFAULT_CAMPUS,
+    *,
+    pairs: list[int] | None = None,
 ) -> dict[str, dict[int, str]]:
-    grid = empty_grid(7 if branch == "Тургенева" else 6)
+    pair_numbers = list(pairs) if pairs is not None else pairs_for_campus(branch)
+    grid = empty_grid(pairs=pair_numbers)
     if not raw:
         return grid
     for day in DAYS:
         source = raw.get(day) or {}
-        for pair in PAIRS_WITH_SEVEN:
-            if pair not in grid[day]:
-                continue
+        for pair in grid[day]:
             value = source.get(str(pair), source.get(pair, SLOT_ALLOWED))
             text = str(value or "—").strip().casefold()
-            if text in {SLOT_BLOCKED, "нельзя"}:
+            if text in {SLOT_BLOCKED, "нельзя", "✕", "x", "х", "🔴"}:
                 grid[day][pair] = SLOT_BLOCKED
-            elif text in {SLOT_DISCOURAGED, "желательно", "хочу"}:
+            elif text in {SLOT_DISCOURAGED, "желательно", "хочу", "✓", "🟡"}:
                 grid[day][pair] = SLOT_DISCOURAGED
             else:
                 grid[day][pair] = SLOT_ALLOWED
@@ -68,7 +72,10 @@ def normalize_entry(raw: dict[str, Any]) -> dict[str, Any]:
     if isinstance(groups, str):
         groups = [part.strip() for part in groups.split(",") if part.strip()]
     equipment = list(raw.get("equipment") or [])
-    branch = str(raw.get("branch") or "Тургенева")
+    branch = normalize_campus(raw.get("branch") or raw.get("campus") or DEFAULT_CAMPUS)
+    cannot_reason = str(
+        raw.get("cannot_reason") or raw.get("blocked_reason") or ""
+    ).strip()
     return {
         "id": str(raw.get("id") or uuid4()),
         "teacher": teacher,
@@ -81,7 +88,9 @@ def normalize_entry(raw: dict[str, Any]) -> dict[str, Any]:
         "equipment": equipment,
         "grid": _normalize_grid(raw.get("grid"), branch),
         "branch": branch,
-        "cannot_reason": str(raw.get("cannot_reason") or "").strip(),
+        "campus": branch,
+        "cannot_reason": cannot_reason,
+        "blocked_reason": cannot_reason,
         "notes": str(raw.get("notes") or "").strip(),
         "updated_at": str(raw.get("updated_at") or _now()),
     }
@@ -167,8 +176,16 @@ def upsert_draft_section(
         current["room_saved"] = True
     elif section == "time":
         current["grid"] = values.get("grid") or empty_grid()
-        current["branch"] = values.get("branch") or current.get("branch") or "Тургенева"
-        current["cannot_reason"] = (values.get("cannot_reason") or "").strip()
+        branch = normalize_campus(
+            values.get("branch") or values.get("campus") or current.get("branch") or current.get("campus")
+        )
+        reason = str(
+            values.get("cannot_reason") or values.get("blocked_reason") or ""
+        ).strip()
+        current["branch"] = branch
+        current["campus"] = branch
+        current["cannot_reason"] = reason
+        current["blocked_reason"] = reason
         current["notes"] = values.get("notes") or current.get("notes") or ""
         current["time_saved"] = True
     else:
@@ -280,20 +297,20 @@ def entries_summary(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "Тип": item["lesson_type"],
                 "Группы": ", ".join(item.get("groups") or []),
                 "Аудитория": item.get("fixed_room") or "",
-                "Филиал": item.get("branch") or "Тургенева",
+                "Филиал": item.get("branch") or item.get("campus") or DEFAULT_CAMPUS,
                 "Нельзя": sum(
                     1
                     for day in (item.get("grid") or {}).values()
                     for value in day.values()
                     if value == SLOT_BLOCKED
                 ),
-                    "Нежелательно": sum(
+                "Нежелательно": sum(
                     1
                     for day in (item.get("grid") or {}).values()
                     for value in day.values()
                     if value == SLOT_DISCOURAGED
                 ),
-                "Причина запрета": item.get("cannot_reason") or "",
+                "Причина запрета": item.get("cannot_reason") or item.get("blocked_reason") or "",
                 "Обновлено": item.get("updated_at") or "",
                 "Заметка": item.get("notes") or "",
             }
