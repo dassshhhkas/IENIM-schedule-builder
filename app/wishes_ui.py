@@ -138,6 +138,23 @@ def _set_drafts(drafts: list[dict[str, Any]]) -> None:
         save_drafts(drafts)
 
 
+def _set_notice(key: str, message: str, kind: str = "success") -> None:
+    st.session_state[key] = {"message": message, "kind": kind}
+
+
+def _render_notice(key: str) -> None:
+    notice = st.session_state.pop(key, None)
+    if not notice:
+        return
+    render = {
+        "success": st.success,
+        "info": st.info,
+        "warning": st.warning,
+        "error": st.error,
+    }.get(notice.get("kind"), st.success)
+    render(notice.get("message", ""))
+
+
 def _groups_for_assignment(
     assignment: dict[str, Any],
     *,
@@ -382,9 +399,6 @@ def render_wishes_page() -> None:
         key="wish_teacher_select",
         format_func=display_teacher_name,
     )
-    save_notice = st.session_state.pop("wish_save_notice", None)
-    if save_notice:
-        st.success(save_notice)
     entry = teacher_entry(catalog, teacher) or {"name": teacher, "assignments": []}
     assignments = entry.get("assignments") or []
 
@@ -707,10 +721,13 @@ def render_wishes_page() -> None:
                     st.error("Не указаны группы: " + "; ".join(missing_groups))
                 else:
                     _set_drafts(updated_drafts)
-                    st.session_state["wish_save_notice"] = (
+                    st.session_state["wish_room_save_notice"] = (
                         f"Пожелания по аудитории сохранены для {len(room_targets)} занятий в черновик."
                     )
-                    st.rerun()
+
+    room_save_notice = st.session_state.pop("wish_room_save_notice", None)
+    if room_save_notice:
+        st.success(room_save_notice)
 
     st.subheader("Пожелания по времени")
     branch_options = list(CAMPUSES)
@@ -874,14 +891,22 @@ def render_wishes_page() -> None:
                 st.error("Не указаны группы: " + "; ".join(missing_groups))
             else:
                 _set_drafts(updated_drafts)
-                st.session_state["wish_save_notice"] = (
+                st.session_state["wish_time_save_notice"] = (
                     f"Пожелания по времени сохранены для {len(time_targets)} занятий в черновик."
                 )
-                st.rerun()
+
+    time_save_notice = st.session_state.pop("wish_time_save_notice", None)
+    if time_save_notice:
+        st.success(time_save_notice)
 
     save_label = "Сохранить всю анкету преподавателя"
     c_save, c_del = st.columns([2, 1])
-    if c_save.button(save_label, type="primary", use_container_width=True):
+    if c_save.button(
+        save_label,
+        type="primary",
+        use_container_width=True,
+        key=f"save_all_wishes_{form_key}",
+    ):
         if not teacher or not selected_assignments:
             st.error("Нужны преподаватель и хотя бы одна дисциплина.")
         else:
@@ -1086,10 +1111,13 @@ def render_wishes_page() -> None:
                 _save_catalog_with_indicator(catalog)
                 _set_drafts(delete_drafts_for_teacher(drafts, teacher))
                 st.session_state["wish_is_edit"] = len(selected_assignments) == 1
-                st.session_state["wish_save_notice"] = (
+                st.session_state["wish_final_save_notice"] = (
                     f"Полная анкета сохранена для {len(assignments_list)} дисциплин и типов занятий."
                 )
-                st.rerun()
+
+    final_save_notice = st.session_state.pop("wish_final_save_notice", None)
+    if final_save_notice:
+        st.success(final_save_notice)
 
     if len(selected_assignments) == 1 and st.session_state.get("wish_is_edit") and c_del.button(
         "Удалить эту анкету",
@@ -1107,7 +1135,7 @@ def render_wishes_page() -> None:
         st.session_state["wish_grid"] = empty_grid(pairs=pairs)
         st.session_state["wish_defaults"] = {}
         st.session_state["wish_form_key"] = form_key + 1
-        st.warning("Анкета удалена.")
+        _set_notice("wish_admin_notice", "Анкета удалена.", "warning")
         st.rerun()
 
 
@@ -1115,6 +1143,7 @@ def render_all_wishes_page() -> None:
     _init_state()
     st.title("Все анкеты преподавателей")
     st.caption("Просмотр сохранённых пожеланий и выгрузка Excel для программы.")
+    _render_notice("wish_admin_notice")
 
     entries = _entries()
     st.subheader(f"Всего сохранённых анкет: {len(entries)}")
@@ -1210,7 +1239,7 @@ def render_all_wishes_page() -> None:
             lesson_type=chosen["lesson_type"],
         )
         _set_entries(updated)
-        st.warning("Удалено.")
+        _set_notice("wish_admin_notice", "Анкета удалена.", "warning")
         st.rerun()
 
 
@@ -1221,6 +1250,7 @@ def render_catalog_page() -> None:
         "Список для выпадающих полей анкеты. Можно обновить из Excel нагрузки "
         "или править вручную."
     )
+    _render_notice("catalog_notice")
 
     catalog = _catalog()
     st.write(
@@ -1274,8 +1304,9 @@ def render_catalog_page() -> None:
                 _set_catalog(built)
                 with st.spinner("Сохраняем каталог…", show_time=True):
                     save_catalog(built)
-                st.success(
-                    f"Каталог обновлён: {len(built['teachers'])} преподавателей."
+                _set_notice(
+                    "catalog_notice",
+                    f"Каталог сохранён: {len(built['teachers'])} преподавателей.",
                 )
                 st.rerun()
 
@@ -1360,7 +1391,7 @@ def render_catalog_page() -> None:
                 catalog = ensure_groups(catalog, item["groups"])
             _set_catalog(catalog)
             path = _save_catalog_with_indicator(catalog)
-            st.success(f"Сохранено ({path})")
+            _set_notice("catalog_notice", f"Изменения каталога сохранены ({path}).")
             st.rerun()
 
         if mode == "Изменить существующего" and c2.button(
@@ -1370,7 +1401,7 @@ def render_catalog_page() -> None:
             catalog = delete_teacher(catalog, selected_name)
             _set_catalog(catalog)
             _save_catalog_with_indicator(catalog)
-            st.warning(f"Удалён: {selected_name}")
+            _set_notice("catalog_notice", f"Преподаватель удалён: {selected_name}.", "warning")
             st.rerun()
 
         if c3.button("Сбросить к встроенному каталогу", use_container_width=True):
@@ -1380,7 +1411,7 @@ def render_catalog_page() -> None:
                 _set_catalog(built)
                 if USER_CATALOG_PATH.exists():
                     USER_CATALOG_PATH.unlink()
-                st.success("Восстановлен каталог из данных проекта.")
+                _set_notice("catalog_notice", "Каталог восстановлен из данных проекта.")
                 st.rerun()
             else:
                 st.error("Встроенный каталог не найден.")
@@ -1397,12 +1428,18 @@ def render_catalog_page() -> None:
             catalog = ensure_discipline(catalog, new_disc.strip())
             _set_catalog(catalog)
             _save_catalog_with_indicator(catalog)
+            _set_notice("catalog_notice", f"Дисциплина добавлена: {new_disc.strip()}.")
             st.rerun()
         new_group = st.text_input("Добавить группу в общий список")
         if st.button("Добавить группу") and new_group.strip():
-            catalog = ensure_groups(catalog, split_groups(new_group))
+            added_groups = split_groups(new_group)
+            catalog = ensure_groups(catalog, added_groups)
             _set_catalog(catalog)
             _save_catalog_with_indicator(catalog)
+            _set_notice(
+                "catalog_notice",
+                f"Группы добавлены: {', '.join(added_groups)}.",
+            )
             st.rerun()
 
 

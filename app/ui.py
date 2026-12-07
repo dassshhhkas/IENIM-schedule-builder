@@ -42,6 +42,9 @@ def render_schedule_page() -> None:
         "Загрузите нагрузку и аудитории. Анкету преподавателей можно подтянуть "
         "из сохранённых пожеланий одной кнопкой."
     )
+    schedule_notice = st.session_state.pop("schedule_notice", None)
+    if schedule_notice:
+        st.success(schedule_notice)
 
     st.subheader("Входные файлы")
     courses_file = st.file_uploader(
@@ -79,15 +82,16 @@ def render_schedule_page() -> None:
         else:
             st.session_state["schedule_desires_bytes"] = payload
             st.session_state["schedule_desires_name"] = "teacher_wishes_current.xlsx"
-            st.success(
+            st.session_state["schedule_notice"] = (
                 f"Подставлена актуальная анкета: {saved_count} строк. "
-                "Файл можно также скачать ниже."
+                "Файл можно скачать ниже или использовать при сборке расписания."
             )
             st.rerun()
 
     if clear_col.button("Сбросить анкету", use_container_width=True):
         st.session_state.pop("schedule_desires_bytes", None)
         st.session_state.pop("schedule_desires_name", None)
+        st.session_state["schedule_notice"] = "Подставленная анкета сброшена."
         st.rerun()
 
     auto_bytes = st.session_state.get("schedule_desires_bytes")
@@ -111,6 +115,21 @@ def render_schedule_page() -> None:
         help="table3.xlsx или файл из «Заполнить пожелания»",
         key="desires",
     )
+
+    uploaded_labels = [
+        f"{label}: {file.name}"
+        for label, file in (
+            ("Нагрузка", courses_file),
+            ("Аудитории", rooms_file),
+            ("Анкета", desires_file),
+        )
+        if file is not None
+    ]
+    if uploaded_labels:
+        st.info(
+            "Файлы загружены: " + "; ".join(uploaded_labels)
+            + ". Они сохранятся в папке прогона после нажатия «Собрать расписание»."
+        )
 
     with st.expander("Параметры расчёта", expanded=False):
         max_time = st.number_input(
@@ -186,6 +205,10 @@ def render_schedule_page() -> None:
                     on_status=on_status,
                 )
                 st.session_state["last_run"] = outcome
+                st.session_state["schedule_notice"] = (
+                    "Входные файлы и отчёт сохранены в папке прогона: "
+                    f"{outcome['run_dir']}"
+                )
             except Exception as exc:  # noqa: BLE001 — показать пользователю
                 progress.empty()
                 status_box.empty()
@@ -198,6 +221,9 @@ def render_schedule_page() -> None:
             status_box.empty()
 
     if "last_run" in st.session_state:
+        schedule_notice = st.session_state.pop("schedule_notice", None)
+        if schedule_notice:
+            st.success(schedule_notice)
         outcome = st.session_state["last_run"]
         meta = outcome["meta"]
         result = outcome.get("result") or {}
