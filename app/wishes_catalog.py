@@ -19,6 +19,12 @@ USER_CATALOG_PATH = ROOT / "runs" / "teachers_catalog.json"
 DAYS = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота"]
 LESSON_TYPES = ["лекция", "практика", "лабораторная"]
 ROOM_TYPES = ["м", "к", "лаб", "без разницы"]
+ROOM_TYPE_LABELS = {
+    "м": "Мультимедийная аудитория",
+    "к": "Компьютерная аудитория",
+    "лаб": "Лабораторная аудитория",
+    "без разницы": "Без разницы",
+}
 PAIRS = [1, 2, 3, 4, 5, 6]
 PAIRS_WITH_SEVEN = [*PAIRS, 7]
 PAIRS_KUYBYSHEVA = list(PAIRS)
@@ -57,6 +63,43 @@ SLOT_DISPLAY = {
     SLOT_DISCOURAGED: SLOT_DISPLAY_WANTED,
 }
 SLOT_DISPLAY_OPTIONS = [SLOT_DISPLAY_EMPTY, SLOT_DISPLAY_WANTED, SLOT_DISPLAY_BLOCKED]
+
+
+def normalize_room_type(value: object) -> str:
+    text = str(value or "без разницы").strip().casefold()
+    aliases = {
+        "м": "м",
+        "мультимедийная аудитория": "м",
+        "мультимедийная": "м",
+        "к": "к",
+        "компьютерная аудитория": "к",
+        "компьютерная": "к",
+        "лаб": "лаб",
+        "л": "лаб",
+        "лабораторная аудитория": "лаб",
+        "лабораторная": "лаб",
+        "без разницы": "без разницы",
+    }
+    return aliases.get(text, str(value or "без разницы").strip())
+
+
+def room_type_label(value: object) -> str:
+    normalized = normalize_room_type(value)
+    return ROOM_TYPE_LABELS.get(normalized, normalized)
+
+
+def soften_unjustified_blocks(
+    grid: dict[str, dict[int, str]], reason: object
+) -> dict[str, dict[int, str]]:
+    """Treat red time blocks without a written reason as soft yellow wishes."""
+    copied = {day: dict(pairs) for day, pairs in (grid or {}).items()}
+    if str(reason or "").strip():
+        return copied
+    for day_slots in copied.values():
+        for pair, status in day_slots.items():
+            if status == SLOT_BLOCKED:
+                day_slots[pair] = SLOT_DISCOURAGED
+    return copied
 
 
 def normalize_campus(value: object) -> str:

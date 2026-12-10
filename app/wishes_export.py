@@ -18,6 +18,7 @@ from app.wishes_catalog import (
     EQUIPMENT,
     PAIRS,
     PAIRS_WITH_SEVEN,
+    ROOM_TYPE_LABELS,
     ROOT,
     SLOT_ALLOWED,
     SLOT_BLOCKED,
@@ -25,8 +26,10 @@ from app.wishes_catalog import (
     SLOT_DISPLAY,
     SLOT_EMPTY,
     SLOT_WANTED,
+    normalize_room_type,
     pairs_for_campus,
     split_groups,
+    soften_unjustified_blocks,
 )
 
 TEMPLATE_PATH = ROOT / "docs" / "templates" / "teacher_wishes_template.xlsx"
@@ -276,7 +279,10 @@ def wish_entry_to_row(entry: dict[str, Any], headers: list[str]) -> list[Any]:
     values["Аудитория"] = entry.get("fixed_room") or None
     room_type = entry.get("room_type")
     if room_type and room_type != "без разницы":
-        values["Вид аудитории"] = room_type
+        normalized_room_type = normalize_room_type(room_type)
+        values["Вид аудитории"] = ROOM_TYPE_LABELS.get(
+            normalized_room_type, normalized_room_type
+        )
     capacity = entry.get("capacity")
     values["Вместимость"] = capacity if capacity not in (None, "") else None
     # Заметки — только лист «Заметки», в машиночитаемые колонки не пишем.
@@ -290,6 +296,9 @@ def wish_entry_to_row(entry: dict[str, Any], headers: list[str]) -> list[Any]:
 
     pairs = _entry_pairs(entry)
     grid = entry.get("grid") or empty_grid(pairs=pairs)
+    grid = soften_unjustified_blocks(
+        grid, entry.get("cannot_reason") or entry.get("blocked_reason")
+    )
     for day in DAYS:
         for pair in pairs:
             status = normalize_slot_status(grid.get(day, {}).get(pair, SLOT_ALLOWED))
@@ -370,6 +379,8 @@ def _fill_anketa(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
     for entry in entries:
         pairs = _entry_pairs(entry)
         grid = entry.get("grid") or empty_grid(pairs=pairs)
+        reason = entry.get("cannot_reason") or entry.get("blocked_reason")
+        grid = soften_unjustified_blocks(grid, reason)
         forbidden = _forbidden_days_from_grid(grid, pairs)
         preferred = _preferred_days_from_grid(grid, pairs)
         equipment = _equipment_set(entry)
@@ -380,7 +391,10 @@ def _fill_anketa(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
             "Группы": _groups_text(entry),
             "Закреплённая аудитория": entry.get("fixed_room") or None,
             "Вид аудитории": (
-                entry.get("room_type")
+                ROOM_TYPE_LABELS.get(
+                    normalize_room_type(entry.get("room_type")),
+                    normalize_room_type(entry.get("room_type")),
+                )
                 if entry.get("room_type") and entry.get("room_type") != "без разницы"
                 else None
             ),
@@ -408,6 +422,9 @@ def _fill_grid_long(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
         groups_text = _groups_text(entry)
         pairs = _entry_pairs(entry)
         grid = entry.get("grid") or empty_grid(pairs=pairs)
+        grid = soften_unjustified_blocks(
+            grid, entry.get("cannot_reason") or entry.get("blocked_reason")
+        )
         for day in DAYS:
             for pair in pairs:
                 status = normalize_slot_status(grid.get(day, {}).get(pair, SLOT_ALLOWED))
@@ -453,6 +470,9 @@ def _fill_grid_wide(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
         }
         pairs = _entry_pairs(entry)
         grid = entry.get("grid") or empty_grid(pairs=pairs)
+        grid = soften_unjustified_blocks(
+            grid, entry.get("cannot_reason") or entry.get("blocked_reason")
+        )
         for day in DAYS:
             for pair in pairs:
                 status = normalize_slot_status(grid.get(day, {}).get(pair, SLOT_ALLOWED))

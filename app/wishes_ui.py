@@ -34,6 +34,9 @@ from app.wishes_catalog import (
     load_catalog,
     normalize_campus,
     normalize_lesson_type,
+    normalize_room_type,
+    room_type_label,
+    soften_unjustified_blocks,
     pairs_for_campus,
     save_catalog,
     split_groups,
@@ -644,7 +647,9 @@ def render_wishes_page() -> None:
             key=f"wish_room_{form_key}",
             help="Только если без конкретной аудитории никак",
         )
-        room_type_default = defaults.get("room_type") or "без разницы"
+        room_type_default = normalize_room_type(
+            defaults.get("room_type") or "без разницы"
+        )
         room_type = st.selectbox(
             "Вид аудитории",
             options=ROOM_TYPES,
@@ -652,6 +657,7 @@ def render_wishes_page() -> None:
             if room_type_default in ROOM_TYPES
             else ROOM_TYPES.index("без разницы"),
             key=f"wish_room_type_{form_key}",
+            format_func=room_type_label,
         )
         capacity = st.number_input(
             "Мин. вместимость",
@@ -755,7 +761,8 @@ def render_wishes_page() -> None:
     )
     st.caption(
         "Цвет клетки соответствует выбранной градации. Запреты составитель "
-        "проверяет вручную по указанной причине."
+        "проверяет вручную по указанной причине. Красная пара без причины при "
+        "сохранении станет жёлтой."
     )
 
     time_targets = _choose_preference_targets(
@@ -779,6 +786,7 @@ def render_wishes_page() -> None:
         SLOT_ALLOWED: "🟢",
     }
     color_to_status = {color: status for status, color in status_to_color.items()}
+    grid_revision = int(st.session_state.get("wish_grid_revision") or 0)
     grid_rows = editor_rows_from_grid(st.session_state["wish_grid"], pair_count=pair_count)
     for row in grid_rows:
         for pair in range(1, pair_count + 1):
@@ -790,7 +798,7 @@ def render_wishes_page() -> None:
     )
     edited = st.data_editor(
         styled_grid,
-        key=f"wish_grid_editor_{form_key}",
+        key=f"wish_grid_editor_{form_key}_{grid_revision}",
         hide_index=True,
         use_container_width=True,
         disabled=["День"],
@@ -844,15 +852,21 @@ def render_wishes_page() -> None:
         day: dict(pairs)
         for day, pairs in st.session_state["wish_grid"].items()
     }
+    current_grid_for_save = soften_unjustified_blocks(current_grid, cannot_reason)
     if st.button(
         "Сохранить время для выбранных занятий",
         key=f"save_time_draft_{form_key}",
     ):
-        if has_cannot_slots and not cannot_reason.strip():
-            st.error("Укажите причину запрета для красных пар. Её проверит составитель.")
-        elif not time_targets:
+        if not time_targets:
             st.error("Выберите хотя бы одно занятие для сохранения времени.")
         else:
+            grid_to_save = soften_unjustified_blocks(current_grid, cannot_reason)
+            downgraded_count = sum(
+                1
+                for day_slots in current_grid.values()
+                for status in day_slots.values()
+                if status == SLOT_BLOCKED
+            ) if grid_to_save != current_grid else 0
             updated_drafts = list(st.session_state.get("wish_drafts") or [])
             missing_groups = []
             for assignment in selected_assignments:
@@ -881,7 +895,7 @@ def render_wishes_page() -> None:
                     groups=item_groups,
                     section="time",
                     values={
-                        "grid": current_grid,
+                        "grid": grid_to_save,
                         "notes": notes.strip(),
                         "branch": branch,
                         "cannot_reason": cannot_reason.strip(),
@@ -891,9 +905,19 @@ def render_wishes_page() -> None:
                 st.error("Не указаны группы: " + "; ".join(missing_groups))
             else:
                 _set_drafts(updated_drafts)
+                if downgraded_count:
+                    st.session_state["wish_grid"] = grid_to_save
+                    st.session_state["wish_grid_revision"] = grid_revision + 1
                 st.session_state["wish_time_save_notice"] = (
                     f"Пожелания по времени сохранены для {len(time_targets)} занятий в черновик."
+                    + (
+                        f" {downgraded_count} красных пар без причины переведены в жёлтые."
+                        if downgraded_count
+                        else ""
+                    )
                 )
+                if downgraded_count:
+                    st.rerun()
 
     time_save_notice = st.session_state.pop("wish_time_save_notice", None)
     if time_save_notice:
@@ -936,13 +960,6 @@ def render_wishes_page() -> None:
             saved_entries = _entries()
             missing_sections: list[dict[str, str]] = []
             missing_groups: list[str] = []
-            if has_cannot_slots and not cannot_reason.strip():
-                missing_sections.append({
-                    "Дисциплина": "Текущая сетка",
-                    "Тип": "время",
-                    "Не сохранено": "причина запрета",
-                })
-
             def same_grid(left, right, count):
                 for day in DAYS:
                     for pair in range(1, count + 1):
@@ -987,7 +1004,7 @@ def render_wishes_page() -> None:
                 if (
                     not source
                     or source_branch != branch
-                    or not same_grid(source_grid, current_grid, pair_count)
+                    or not same_grid(source_grid, current_grid_for_save, pair_count)
                     or source_reason.strip() != cannot_reason.strip()
                 ):
                     missing_sections.append({
@@ -1026,12 +1043,6 @@ def render_wishes_page() -> None:
                     missing.append("аудитория")
                 if not saved_time:
                     missing.append("время")
-                if any(
-                    value == SLOT_BLOCKED
-                    for day_slots in time_grid.values()
-                    for value in day_slots.values()
-                ) and not cannot_reason.strip():
-                    missing.append("причина запрета")
                 if missing:
                     missing_sections.append({
                         "Дисциплина": assignment["discipline"],
@@ -1200,7 +1211,7 @@ def render_all_wishes_page() -> None:
     st.write(
         f"**Группы:** {', '.join(chosen.get('groups') or []) or '—'}  \n"
         f"**Аудитория:** {chosen.get('fixed_room') or 'не закреплена'}  \n"
-        f"**Вид:** {chosen.get('room_type') or 'без разницы'}  \n"
+        f"**Вид:** {room_type_label(chosen.get('room_type'))}  \n"
         f"**Обновлено:** {chosen.get('updated_at') or '—'}"
     )
     st.write(f"**Филиал:** {chosen.get('branch') or 'Тургенева'}")
