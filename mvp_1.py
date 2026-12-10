@@ -37,6 +37,9 @@ DEFAULT_CONFIG = {
     "weight_preferred_screen": 3,
     # hard-вместимость: students <= capacity * factor (1.2 = +20%)
     "capacity_overbook_factor": 1.2,
+    # если у аудитории не указана «Вм-ть», использовать это значение
+    # (как маленькую аудиторию), чтобы не отбрасывать занятия; None/0 = не подставлять
+    "null_capacity_default": 15,
     # вместимость, если парсер не дал students_needed
     "default_group_size": 30,
     # для lecture_stream при «дефолтных» size у всех групп потока
@@ -315,6 +318,39 @@ def room_capacity_value(room: dict) -> int | None:
         return int(raw)
     except (TypeError, ValueError):
         return None
+
+
+def apply_null_capacity_default(
+    rooms: list[dict],
+    config: dict | None = None,
+) -> list[dict]:
+    """
+    Подставить вместимость аудиториям без «Вм-ть».
+
+    Парсер оставляет `capacity=None`, если в таблице пусто. Раньше такие
+    аудитории считались неподходящими (room_fits_students(None) → False),
+    из-за чего терялось много занятий, хотя `allowed_room_ids` часто
+    указывает именно на них. Берём консервативно маленькую вместимость.
+    """
+    raw = (config or DEFAULT_CONFIG).get(
+        "null_capacity_default",
+        DEFAULT_CONFIG.get("null_capacity_default"),
+    )
+    try:
+        default = int(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        default = None
+    if default is None or default <= 0:
+        return rooms
+    patched: list[dict] = []
+    for room in rooms:
+        if (
+            not room.get("is_virtual")
+            and room_capacity_value(room) is None
+        ):
+            room = {**room, "capacity": default}
+        patched.append(room)
+    return patched
 
 
 def resolve_capacity_overbook_factor(config: dict | None = None) -> float:
@@ -1044,12 +1080,27 @@ def map_time_wish_rule(
     return wishes
 
 
-def collect_time_wishes(course: dict, source: dict | None = None) -> tuple[list[dict], str | None]:
+def collect_time_wishes(
+    course: dict,
+    source: dict | None = None,
+    teacher_ids: list[str] | None = None,
+) -> tuple[list[dict], str | None]:
     """Структурированные time_wishes + сырой текст с course/instance.
 
     Читает и legacy `time_wishes`/`time_constraints`, и parser `time_wish_rules`.
+
+    Course-level `time_wish_rules` могут содержать правила всех преподавателей
+    дисциплины. Применяем teacher-scoped правило только к тем instance, у
+    которых этот преподаватель действительно ведёт занятие.
     """
     source = source or {}
+    teacher_set = {str(tid) for tid in (teacher_ids or []) if tid}
+
+    def _rule_applies(rule: dict) -> bool:
+        rule_teacher = rule.get("teacher_id")
+        if rule_teacher is None or not teacher_set:
+            return True
+        return str(rule_teacher) in teacher_set
     raw_text = source.get("time_wish_raw")
     if raw_text is None:
         raw_text = course.get("time_wish_raw")
@@ -1076,6 +1127,8 @@ def collect_time_wishes(course: dict, source: dict | None = None) -> tuple[list[
         items = bag if isinstance(bag, list) else [bag]
         expanded: list[dict] = []
         for rule in items:
+            if isinstance(rule, dict) and not _rule_applies(rule):
+                continue
             expanded.extend(map_time_wish_rule(rule if isinstance(rule, dict) else {}))
         if expanded:
             rule_bags.append(expanded)
@@ -1814,7 +1867,9 @@ def expand_course_instances(
             subgroup_id = source.get("id") or source.get("instance_id")
             allowed_room_ids = resolve_allowed_room_ids(course, source)
             same_room_as_course_id = resolve_same_room_as_course_id(course, source)
-            time_wishes, time_wish_raw = collect_time_wishes(course, source)
+            time_wishes, time_wish_raw = collect_time_wishes(
+                course, source, teacher_ids
+            )
 
             for lesson_idx in range(lessons):
                 if subgroup_id:
@@ -3941,6 +3996,7 @@ def solve_schedule(input_json_str: str, config: dict | None = None) -> str:
     solver_config = resolve_solver_config(data, config)
     
     rooms = list(data["rooms"])
+    rooms = apply_null_capacity_default(rooms, solver_config)
     teachers = data["teachers"]
     groups = data["groups"]
     time_slots = data["time_slots"]

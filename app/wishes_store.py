@@ -17,7 +17,9 @@ from app.wishes_catalog import (
     SLOT_BLOCKED,
     SLOT_DISCOURAGED,
     normalize_campus,
+    normalize_room_type,
     pairs_for_campus,
+    soften_unjustified_blocks,
 )
 from app.wishes_export import empty_grid, export_wishes_xlsx
 
@@ -76,6 +78,8 @@ def normalize_entry(raw: dict[str, Any]) -> dict[str, Any]:
     cannot_reason = str(
         raw.get("cannot_reason") or raw.get("blocked_reason") or ""
     ).strip()
+    grid = _normalize_grid(raw.get("grid"), branch)
+    grid = soften_unjustified_blocks(grid, cannot_reason)
     return {
         "id": str(raw.get("id") or uuid4()),
         "teacher": teacher,
@@ -83,10 +87,10 @@ def normalize_entry(raw: dict[str, Any]) -> dict[str, Any]:
         "lesson_type": lesson_type,
         "groups": list(groups),
         "fixed_room": raw.get("fixed_room") or None,
-        "room_type": raw.get("room_type") or "без разницы",
+        "room_type": normalize_room_type(raw.get("room_type")),
         "capacity": raw.get("capacity"),
         "equipment": equipment,
-        "grid": _normalize_grid(raw.get("grid"), branch),
+        "grid": grid,
         "branch": branch,
         "campus": branch,
         "cannot_reason": cannot_reason,
@@ -119,7 +123,19 @@ def load_drafts(path: Path | None = None) -> list[dict[str, Any]]:
         return []
     data = json.loads(target.read_text(encoding="utf-8"))
     entries = data.get("entries") if isinstance(data, dict) else data
-    return list(entries or [])
+    normalized = []
+    for raw in entries or []:
+        item = dict(raw)
+        if item.get("time_saved"):
+            branch = normalize_campus(item.get("branch") or item.get("campus") or DEFAULT_CAMPUS)
+            reason = str(item.get("cannot_reason") or item.get("blocked_reason") or "").strip()
+            item["grid"] = soften_unjustified_blocks(
+                _normalize_grid(item.get("grid"), branch), reason
+            )
+            item["cannot_reason"] = reason
+            item["blocked_reason"] = reason
+        normalized.append(item)
+    return normalized
 
 
 def save_drafts(entries: list[dict[str, Any]], path: Path | None = None) -> Path:
@@ -175,13 +191,15 @@ def upsert_draft_section(
         current["room"] = dict(values)
         current["room_saved"] = True
     elif section == "time":
-        current["grid"] = values.get("grid") or empty_grid()
         branch = normalize_campus(
             values.get("branch") or values.get("campus") or current.get("branch") or current.get("campus")
         )
         reason = str(
             values.get("cannot_reason") or values.get("blocked_reason") or ""
         ).strip()
+        current["grid"] = soften_unjustified_blocks(
+            values.get("grid") or empty_grid(), reason
+        )
         current["branch"] = branch
         current["campus"] = branch
         current["cannot_reason"] = reason

@@ -269,7 +269,7 @@ def test_build_catalog_from_project_tables():
     assert catalog["rooms"]
 
 
-def test_free_text_time_wishes_ignored_by_parser(tmp_path):
+def test_free_text_time_wishes_parsed_by_parser(tmp_path):
     from parser.importer import Importer
 
     root = Path(__file__).resolve().parents[1]
@@ -281,11 +281,35 @@ def test_free_text_time_wishes_ignored_by_parser(tmp_path):
         config=root / "parser" / "config.json",
     )
     data = importer.parse_from_excel()
-    assert all(not course.get("time_wish_unmanaged") for course in data["courses"])
-    assert all(not course.get("time_wish_rules") for course in data["courses"])
+
+    # Ветка rooms-parser разбирает свободный текст «Пожелания по времени пар».
+    courses_with_rules = [
+        course for course in data["courses"] if course.get("time_wish_rules")
+    ]
+    assert courses_with_rules, "ожидались разобранные time_wish_rules"
+    required_rule_keys = {
+        "scope",
+        "teacher_id",
+        "soft",
+        "forbidden_days",
+        "forbidden_slot_ids",
+        "source",
+    }
+    for course in courses_with_rules:
+        assert course.get("time_wish_raw")
+        for rule in course["time_wish_rules"]:
+            assert required_rule_keys <= set(rule)
+
+    # Текст без распознанного правила сохраняется отдельно и не роняет импорт.
+    unmanaged = [
+        course for course in data["courses"] if course.get("time_wish_unmanaged")
+    ]
+    assert all(isinstance(course["time_wish_unmanaged"], list) for course in unmanaged)
     from mvp_1 import collect_unmanaged_wish_warnings
 
-    assert collect_unmanaged_wish_warnings(data.get("course_instances") or [], data["courses"]) == []
+    assert collect_unmanaged_wish_warnings(
+        data.get("course_instances") or [], data["courses"]
+    ) == []
 
 
 def test_wishes_store_upsert_and_export(tmp_path):
