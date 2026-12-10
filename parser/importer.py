@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from os import PathLike
 
+import openpyxl
 import pandas as pd
 
 
@@ -35,7 +36,7 @@ DEFAULT_PARSER_CONFIG = {
         "long_lab": {"use_comment_hint": True, "default_duration_slots": 1},
     },
     "missing_teacher": {
-        "policy": "soft",
+        "policy": "empty",
         "placeholder": "UNKNOWN:{course_id}",
         "whitelist": {
             "venue_types": ["online", "external"],
@@ -67,9 +68,16 @@ class Importer:
     feature_columns = ["has_chalkboard", "has_whiteboard", "has_multimedia_board",
                        "has_blinds", "has_screen", "has_acoustic_system"]
     room_renames = {"Ауд.": "id", "Вид": "type", "Вм-ть": "capacity",
+                    "Филиал": "campus", "Корпус": "campus",
                     "меловая": "has_chalkboard",
                     "маркерная": "has_whiteboard", "мультимедиа": "has_multimedia_board",
                     "жалюзи": "has_blinds", "экран": "has_screen", "акустич. система": "has_acoustic_system"}
+    campus_column = "Филиал"
+    campus_prefixes = {
+        "куйбышева 48": "К",
+        "тургенева 4": "Т",
+    }
+    computer_room_types = {"к", "ИВЦ", "комп. кл", "комп. кл., лаб"}
     dropped_room_columns = ["Кому принадлежит", "С кем договариваться", "Примечание"]
     teacher_columns = {"лекция": "ФИО лектора", "практика": "ФИО преподавателя на практики, лаборатории",
                        "лабораторная": "ФИО преподавателя на практики, лаборатории"}
@@ -94,7 +102,8 @@ class Importer:
         "экран": "screen", "жалюзи": "blinds", "акустическая система": "acoustic_system",
     }
     room_ref_pattern = re.compile(
-        r"(?<!\d)\d{3}(?:/\d{1,2})?(?:\s?[а-яё](?![а-яё]))?(?!\d)", re.IGNORECASE)
+        r"(?<![А-Яа-яЁёA-Za-z\d])(?:[КТ]-?)?\d{3}(?:/\d{1,2})?(?:\s?[а-яё](?![а-яё]))?(?!\d)",
+        re.IGNORECASE)
     same_room_pattern = re.compile(
         r"(?:вместе\s+с\s+лекц\w*|там\s+же[,\s]*где\s+и\s+лекц\w*|"
         r"как\s+и\s+лекц\w*|где\s+и\s+лекц\w*|как\s+лекц\w*)", re.IGNORECASE)
@@ -126,6 +135,7 @@ class Importer:
             "Какая нужна доска на практики, лаборатории: меловая, маркерная или любая",),
         "Кол-во подгрупп на практич и лаб. занятия": (
             "Кол-во подгрупп на практические и лабораторные занятия",),
+        "Филиал": ("Корпус", "Кампус", "Площадка"),
     }
     subgroup_column = "Кол-во подгрупп на практич и лаб. занятия"
     # Session / report columns are isolated from weekly courses (п.13).
@@ -303,6 +313,8 @@ class Importer:
         self._group_sizes: dict[str, int] = {}
         self._group_size_sources: dict[str, str] = {}
         self._room_ids: dict[str, str] = {}
+        self._room_ids_by_campus: dict[tuple[str | None, str], str] = {}
+        self._room_ids_by_number: dict[str, list[str]] = {}
         self._pe_slots: dict[int, list[int]] = {}
         self._header_lookup = self._build_header_lookup()
         self._skipped_hours: dict[tuple[str, str, str], int] = {}
@@ -424,6 +436,13 @@ class Importer:
                 return column
         return None
 
+    def _room_campus_column(self, rooms_df: pd.DataFrame):
+        for column in rooms_df.columns:
+            top = column[0] if isinstance(column, tuple) else column
+            if self._name_key(top) in {"филиал", "корпус", "кампус", "площадка"}:
+                return column
+        return None
+
     def _parse_room_occupancy(self, rooms_df: pd.DataFrame,
                               rooms: list[dict]) -> list[dict]:
         """Read the reference timetable from the room sheet (п.15, opt-in)."""
@@ -433,6 +452,7 @@ class Importer:
         if id_column is None:
             raise ParserValidationError(
                 f"Лист {self.rooms_sheet!r}: не найдена колонка «Ауд.»")
+        campus_column = self._room_campus_column(rooms_df)
         room_ids = {room["id"] for room in rooms}
         slot_lookup = {(slot["day"].upper(), slot["slot_index"]): slot["id"]
                        for slot in self._time_slots}
@@ -441,9 +461,11 @@ class Importer:
         unknown_rooms: set[str] = set()
         unknown_cells: set[tuple[str, str]] = set()
         for _, row in rooms_df.iterrows():
-            room_id = self._normalize_room_id(row.get(id_column))
-            if not room_id:
+            room_number = self._normalize_room_id(row.get(id_column))
+            if not room_number:
                 continue
+            campus = self._normalize_campus(row.get(campus_column)) if campus_column is not None else None
+            room_id = self._format_room_id(room_number, campus)
             if room_id not in room_ids:
                 unknown_rooms.add(room_id)
                 continue
@@ -472,14 +494,46 @@ class Importer:
                 f"записи пропущены")
         return result
 
+    @classmethod
+    def _normalize_campus(cls, value: object) -> str | None:
+        if pd.isna(value):
+            return None
+        text = re.sub(r"\s+", " ", str(value).replace("\xa0", " ")).strip()
+        if not text or text.lower() == "nan":
+            return None
+        key = cls._name_key(text)
+        if "куйбышев" in key:
+            return "Куйбышева 48"
+        if "тургенев" in key:
+            return "Тургенева 4"
+        return text
+
+    @classmethod
+    def _format_room_id(cls, room_number: str, campus: str | None) -> str:
+        if not campus:
+            return room_number
+        prefix = cls.campus_prefixes.get(cls._name_key(campus))
+        if prefix:
+            return f"{prefix}-{room_number}"
+        return f"{campus}:{room_number}"
+
     def _parse_rooms(self, rooms: pd.DataFrame) -> list[dict]:
-        rooms = rooms.drop(self.days + self.dropped_room_columns, axis=1, level=0)
+        drop_cols = [col for col in (self.days + self.dropped_room_columns)
+                     if col in rooms.columns.get_level_values(0)]
+        rooms = rooms.drop(drop_cols, axis=1, level=0)
         rooms.columns = [top if "Unnamed" in str(bottom) else bottom for top, bottom in rooms.columns]
         rooms = rooms.dropna(subset=["Ауд."]).rename(columns=self.room_renames)
-        rooms["id"] = rooms["id"].map(self._normalize_room_id)
-        rooms = rooms[rooms["id"].notna() & ~rooms["id"].astype(str).eq("")]
-        # The sheet contains one empty duplicate row (e.g. room 369); keep the
-        # richest row per id so the solver never sees two rooms with one id.
+        rooms["room_number"] = rooms["id"].map(self._normalize_room_id)
+        if "campus" in rooms:
+            rooms["campus"] = rooms["campus"].map(self._normalize_campus)
+        else:
+            rooms["campus"] = None
+        rooms = rooms[rooms["room_number"].notna() & ~rooms["room_number"].astype(str).eq("")]
+        rooms["id"] = [
+            self._format_room_id(number, campus)
+            for number, campus in zip(rooms["room_number"], rooms["campus"])
+        ]
+        # Keep the richest row per (campus, room_number) id so the solver never sees duplicates.
         rooms = rooms.assign(_filled=rooms.notna().sum(axis=1))
         rooms = rooms.sort_values("_filled", ascending=False).drop_duplicates("id", keep="first")
         for column in self.feature_columns:
@@ -496,14 +550,28 @@ class Importer:
                 f"capacity оставлен null")
         records = []
         for _, row in rooms.iterrows():
-            record = {"id": row["id"], "type": self._normalize_room_type(row.get("type")),
-                      "capacity": None if pd.isna(capacity.loc[row.name])
-                      else int(capacity.loc[row.name])}
+            room_type = self._normalize_room_type(row.get("type"))
+            record = {
+                "id": row["id"],
+                "room_number": row["room_number"],
+                "campus": row["campus"],
+                "type": room_type,
+                "capacity": None if pd.isna(capacity.loc[row.name])
+                else int(capacity.loc[row.name]),
+            }
             record.update({column: bool(row.get(column, False)) for column in self.feature_columns})
             record["has_board"] = (record["has_chalkboard"] or record["has_whiteboard"]
                                    or record["has_multimedia_board"])
+            record["is_computer_class"] = room_type in self.computer_room_types
             records.append(record)
         self._room_ids = {record["id"]: record["id"] for record in records}
+        self._room_ids_by_campus = {
+            (record["campus"], record["room_number"]): record["id"]
+            for record in records
+        }
+        self._room_ids_by_number = {}
+        for record in records:
+            self._room_ids_by_number.setdefault(record["room_number"], []).append(record["id"])
         return records
 
     @staticmethod
@@ -523,9 +591,26 @@ class Importer:
         text = str(value).replace("\xa0", " ").strip().lower()
         if not text or text == "nan":
             return None
-        text = re.sub(r"[\s.]+", " ", text).strip()
-        mapping = {"м": "м", "м лаб": "м лаб", "лаб": "лаб", "к": "к",
-                   "ивц": "ИВЦ", "лмб": "ЛМБ"}
+        text = re.sub(r"[\s.,]+", " ", text).strip()
+        mapping = {
+            "м": "м",
+            "м лаб": "м лаб",
+            "лаб": "лаб",
+            "к": "к",
+            "ивц": "ИВЦ",
+            "лмб": "ЛМБ",
+            "мма": "ММА",
+            "обычная": "обычная",
+            "комп кл": "комп. кл",
+            "комп кл лаб": "комп. кл., лаб",
+            "лаб пм мх": "лаб ПМ, МХ",
+            "мх": "МХ",
+            "кма": "КМА",
+            "каифи": "КАиФИ",
+            "квмикн": "КВМиКН",
+            "кпмим": "КПМиМ",
+            "квкт": "КВКТ",
+        }
         if text in mapping:
             return mapping[text]
         self._warnings.append(f"Аудитория: неизвестное значение «Вид» {value!r}")
@@ -554,6 +639,43 @@ class Importer:
                 renamed[column] = canonical
         return df.rename(columns=renamed)
 
+    def _read_course_sheet_with_unmerged_teachers(
+            self, workbook: pd.ExcelFile, sheet_name: str) -> pd.DataFrame:
+        """Read a course sheet and propagate values across vertical merged cells in teacher columns."""
+        df = pd.read_excel(workbook, sheet_name=sheet_name)
+        try:
+            wb = openpyxl.load_workbook(self.courses_file, data_only=True)
+            ws = wb[sheet_name]
+        except Exception:
+            return df
+        teacher_headers = {
+            self._normalize_header(variant)
+            for canonical in set(self.teacher_columns.values())
+            for variant in (canonical, *self.header_aliases.get(canonical, ()))
+        }
+        teacher_col_indices: dict[int, int] = {}
+        for col_idx, col_name in enumerate(df.columns, start=1):
+            if self._normalize_header(col_name) in teacher_headers:
+                teacher_col_indices[col_idx] = col_idx - 1
+        if not teacher_col_indices:
+            wb.close()
+            return df
+        for rng in ws.merged_cells.ranges:
+            if rng.max_row <= rng.min_row or rng.min_col not in teacher_col_indices:
+                continue
+            if rng.min_row < 2:
+                continue
+            value = ws.cell(rng.min_row, rng.min_col).value
+            if value is None or not str(value).strip():
+                continue
+            df_col = df.columns[teacher_col_indices[rng.min_col]]
+            for excel_row in range(rng.min_row + 1, rng.max_row + 1):
+                df_idx = excel_row - 2
+                if 0 <= df_idx < len(df) and pd.isna(df.at[df_idx, df_col]):
+                    df.at[df_idx, df_col] = value
+        wb.close()
+        return df
+
     def _parse_courses(self) -> tuple[list[dict], list[dict]]:
         courses: list[dict] = []
         session_requests: list[dict] = []
@@ -569,7 +691,7 @@ class Importer:
                 if sheet_name not in sheet_names:
                     self._warnings.append(f"Лист {sheet_name!r} отсутствует в файле и пропущен")
                     continue
-                df = pd.read_excel(workbook, sheet_name=sheet_name)
+                df = self._read_course_sheet_with_unmerged_teachers(workbook, sheet_name)
                 df = self._normalize_headers(df)
                 if self.discipline_column not in df or self.group_column not in df:
                     raise ValueError(f"Лист {sheet_name!r}: отсутствует колонка дисциплины или группы")
@@ -1208,6 +1330,11 @@ class Importer:
                 for course in missing)
             raise ParserValidationError(
                 f"Курсы без преподавателя ({len(missing)}): {details}")
+        if policy in {"empty", "omit", "none"}:
+            self._warnings.append(
+                f"Курсы без преподавателя: {len(missing)} из {len(courses)} "
+                f"(teacher_ids оставлен пустым, заглушки UNKNOWN не создавались)")
+            return
         template = config.get("placeholder") or "UNKNOWN:{course_id}"
         for course in missing:
             placeholder = template.format(course_id=course["id"])
@@ -1746,18 +1873,32 @@ class Importer:
             self._add_unmanaged_wish(course["id"], text, "teacher_not_found", unmanaged)
 
     def _finalize_time_wishes(self, courses: list[dict]) -> None:
-        """Свободный текст пожеланий/заметок не разбираем — он для человека.
-
-        Машиночитаемые ограничения по времени берутся только из сетки анкеты
-        (`teachers_impossible_slots` / `teachers_wanted_slots`).
-        """
+        """Разобрать пожелания по времени из time_wish_raw в правила и unmanaged."""
+        segment_split = re.compile(r"[;\n]+|(?<!\d)\.(?!\d)(?:\s+|$)")
         for course in courses:
-            # Сырой текст оставляем в JSON для диспетчера, но правил/unmanaged нет.
-            course["time_wish_rules"] = []
-            course["time_wish_unmanaged"] = []
+            raw = course.get("time_wish_raw")
+            rules: list[dict] = []
+            unmanaged: list[dict] = []
+            if raw and str(raw).strip():
+                text = re.sub(r"\s+", " ", str(raw).replace("\xa0", " ")).strip()
+                raw_segments = [s.strip() for s in segment_split.split(text) if s.strip()]
+                for raw_seg in raw_segments:
+                    for names, seg_text in self._group_wish_teachers(raw_seg):
+                        seg_clean = seg_text.strip(" ;,.")
+                        if not seg_clean:
+                            continue
+                        self._parse_wish_segment(course, seg_clean, names, rules, unmanaged)
+            course["time_wish_rules"] = rules
+            course["time_wish_unmanaged"] = unmanaged
             for instance in course.get("instances") or []:
-                instance["time_wish_rules"] = []
-                instance["time_wish_unmanaged"] = []
+                inst_teachers = set(instance.get("teacher_ids") or [])
+                inst_rules = [
+                    dict(rule) for rule in rules
+                    if rule.get("scope") != "teacher"
+                    or rule.get("teacher_id") in inst_teachers
+                ]
+                instance["time_wish_rules"] = inst_rules
+                instance["time_wish_unmanaged"] = [dict(item) for item in unmanaged]
 
     def _build_course(self, row: pd.Series, lesson_type: str, hours: float,
                       sheet_name: str) -> dict:
@@ -1794,11 +1935,14 @@ class Importer:
                 f"{subgroups['extra']!r}")
         column_count = self._subgroup_count_for_lesson(subgroups, lesson_type)
         requirements, software_raw = self._parse_requirements(row, lesson_type)
-        location = self._parse_location(row.get(self.location_column))
         ntk_raw = self._text_cell(row.get(self.ntk_column))
         delivery_raw = self._text_cell(row.get(self.delivery_model_column))
         time_wish_raw = self._text_cell(row.get(self.time_wish_column))
         comments_raw = self._text_cell(row.get(self.comments_column))
+        allowed_campuses = self._parse_course_campuses(
+            row, sheet_name, row.get(self.location_column), comments_raw)
+        campus = allowed_campuses[0] if len(allowed_campuses) == 1 else None
+        location = self._parse_location(row.get(self.location_column), allowed_campuses)
         venue_type = (
             "sport" if name in self.fixed_course_names else self._classify_venue(
                 ntk_raw, delivery_raw, location["location_raw"],
@@ -1830,6 +1974,8 @@ class Importer:
             )
             instance["same_room_as_course_id"] = None
             instance["same_room_as_instance_ids"] = []
+            instance["campus"] = campus
+            instance["allowed_campuses"] = list(allowed_campuses)
             instance["venue_type"] = venue_type
             instance["needs_physical_room"] = needs_physical_room
             instance["time_wish_raw"] = time_wish_raw
@@ -1856,6 +2002,8 @@ class Importer:
                 "allowed_room_ids": (
                     [] if not needs_physical_room else location["allowed_room_ids"]
                 ),
+                "campus": campus,
+                "allowed_campuses": list(allowed_campuses),
                 "venue_type": venue_type,
                 "needs_physical_room": needs_physical_room,
                 "time_wish_raw": time_wish_raw,
@@ -2146,7 +2294,68 @@ class Importer:
         self._requirements_from_location(row.get(self.location_column), requirements)
         return requirements, software_raw
 
-    def _parse_location(self, raw_value: object) -> dict:
+    def _parse_course_campuses(self, row: pd.Series, sheet_name: str,
+                               location_raw: object,
+                               comments_raw: str | None) -> list[str]:
+        """Resolve allowed campuses from the explicit Филиал column or sheet/location fallback."""
+        raw_campus = self._text_cell(row.get(self.campus_column))
+        if raw_campus:
+            campuses: list[str] = []
+            for part in re.split(r"[;,/]+", raw_campus):
+                normalized = self._normalize_campus(part)
+                if normalized and normalized not in campuses:
+                    campuses.append(normalized)
+            if campuses:
+                return campuses
+        default_campus = "Тургенева 4" if "тургенев" in self._name_key(sheet_name) else "Куйбышева 48"
+        text = f"{'' if pd.isna(location_raw) else location_raw} {comments_raw or ''}"
+        has_k = bool(re.search(r"куйбышев", text, re.IGNORECASE))
+        has_t = bool(re.search(r"тургенев|\bт\d{3}\b", text, re.IGNORECASE))
+        if has_k and has_t:
+            return ["Куйбышева 48", "Тургенева 4"]
+        if default_campus == "Тургенева 4" and has_k:
+            return ["Куйбышева 48"]
+        if default_campus == "Куйбышева 48" and has_t:
+            return ["Тургенева 4"]
+        return [default_campus]
+
+    def _resolve_room_ref(self, raw_room: str,
+                          allowed_campuses: list[str] | None = None) -> str | None:
+        """Resolve a room token (e.g. '513', 'Т149', 'К-608') to canonical room id."""
+        token = self._normalize_room_id(raw_room)
+        if not token:
+            return None
+        if token in self._room_ids:
+            return self._room_ids[token]
+
+        explicit_campus = None
+        prefix_match = re.match(r"^([КТ])-?(.+)$", token, re.IGNORECASE)
+        if prefix_match:
+            letter = prefix_match.group(1).upper()
+            explicit_campus = "Куйбышева 48" if letter == "К" else "Тургенева 4"
+            token = prefix_match.group(2)
+
+        def lookup(number: str) -> str | None:
+            if explicit_campus is not None:
+                return self._room_ids_by_campus.get((explicit_campus, number))
+            if allowed_campuses:
+                for campus in allowed_campuses:
+                    hit = self._room_ids_by_campus.get((campus, number))
+                    if hit is not None:
+                        return hit
+            candidates = self._room_ids_by_number.get(number) or []
+            if len(candidates) == 1:
+                return candidates[0]
+            return self._room_ids_by_campus.get((None, number))
+
+        hit = lookup(token)
+        if hit is None and len(token) > 1 and token[-1].isalpha():
+            # "418 и 422": the conjunction was read as a room letter.
+            hit = lookup(token[:-1])
+        return hit
+
+    def _parse_location(self, raw_value: object,
+                        allowed_campuses: list[str] | None = None) -> dict:
         """Extract room ids and keep the raw location for the solver fallback."""
         result = {"location_raw": None, "allowed_room_ids": [],
                   "same_room_as_course_id": None}
@@ -2162,11 +2371,7 @@ class Importer:
             room = self._normalize_room_id(match.group(0))
             if not room:
                 continue
-            if room not in self._room_ids and room[-1].isalpha() \
-                    and room[:-1] in self._room_ids:
-                # "418 и 422": the conjunction was read as a room letter.
-                room = room[:-1]
-            canonical = self._room_ids.get(room)
+            canonical = self._resolve_room_ref(room, allowed_campuses)
             if canonical is not None:
                 if canonical not in allowed:
                     allowed.append(canonical)
@@ -2426,7 +2631,8 @@ class Importer:
                     for key in (
                         "requirements", "needs_software", "software_raw",
                         "location_raw", "allowed_room_ids", "same_room_as_course_id",
-                        "same_room_as_instance_ids", "venue_type", "needs_physical_room",
+                        "same_room_as_instance_ids", "campus", "allowed_campuses",
+                        "venue_type", "needs_physical_room",
                         "time_wish_raw", "time_wish_rules", "time_wish_unmanaged",
                         "comments_raw", "comments_hints", "lessons_per_week",
                         "week_pattern", "duration_slots",
@@ -2602,6 +2808,16 @@ class Importer:
             entry["course_ids"] = list(link["course_ids"])
             entry["instance_ids"] = list(link["instance_ids"])
             entry["match_type"] = link["match_type"]
+            fixed_room = entry.get("fixed_room")
+            if fixed_room and fixed_room not in self._room_ids:
+                courses_by_id = {c["id"]: c for c in courses}
+                linked_course = courses_by_id.get(link["course_id"])
+                campuses = linked_course.get("allowed_campuses") if linked_course else None
+                resolved = self._resolve_room_ref(fixed_room, allowed_campuses=campuses)
+                if resolved is None and not campuses:
+                    resolved = self._resolve_room_ref(fixed_room, allowed_campuses=["Куйбышева 48"])
+                if resolved is not None:
+                    entry["fixed_room"] = resolved
 
     def _resolve_same_room_links(self, courses: list[dict]) -> None:
         lectures: dict[str, list[dict]] = {}
@@ -2734,6 +2950,11 @@ class Importer:
 
     def _load_desires_dataframe(self) -> pd.DataFrame:
         """Читать table3 или новый шаблон (Сетка_широкая + Анкета)."""
+        if not self.desires_file or not Path(self.desires_file).exists():
+            self._warnings.append(
+                f"Файл анкеты преподавателей {self.desires_file!s} не найден; "
+                f"teachers_impossible_slots и teachers_wanted_slots будут пустыми")
+            return pd.DataFrame()
         excel = pd.ExcelFile(self.desires_file)
         sheet_names = list(excel.sheet_names)
         if "Сетка_широкая" in sheet_names:
@@ -2863,9 +3084,9 @@ class Importer:
             fixed_room = None
             if pd.notna(raw_room) and str(raw_room).strip():
                 raw_text = re.sub(r"\s+", " ", str(raw_room).replace("\xa0", " ")).strip()
-                normalized = self._normalize_room_id(raw_text)
-                if normalized in self._room_ids:
-                    fixed_room = self._room_ids[normalized]
+                resolved = self._resolve_room_ref(raw_text)
+                if resolved is not None:
+                    fixed_room = resolved
                 else:
                     fixed_room = raw_text
                     self._warnings.append(
@@ -2894,16 +3115,23 @@ class Importer:
             if pd.notna(capacity_raw):
                 digits = re.search(r"\d+", str(capacity_raw))
                 capacity = int(digits.group()) if digits else None
-            # Заметки / «Другие комментарии» — только для человека, в JSON не тащим.
+            raw_comments = self._desires_value(
+                row, "Другие комментарии", "Комментарии", "Комментарий", "Пожелания",
+            )
+            comments = None
+            if pd.notna(raw_comments):
+                c_text = str(raw_comments).strip()
+                if c_text and c_text.lower() != "nan":
+                    comments = c_text
             for teacher in teachers:
                 impossible.append({"teacher_id": teacher, "course_name": course_name,
                                    "group_ids": group_ids, "timeslots_ids": blocked,
-                                   "comments": None})
+                                   "comments": comments})
                 wanted.append({"teacher_id": teacher, "course_name": course_name, "group_ids": group_ids,
                                "fixed_room": fixed_room, "room_type": room_type,
                                "capacity": capacity,
                                "room_requirements": list(room_requirements),
-                               "timeslots_ids": preferred, "comments": None})
+                               "timeslots_ids": preferred, "comments": comments})
                 self._teachers.setdefault(teacher, {"id": teacher})
         return impossible, wanted
 
@@ -3135,7 +3363,8 @@ class Importer:
                     for key in (
                         "requirements", "needs_software", "software_raw",
                         "location_raw", "allowed_room_ids", "same_room_as_course_id",
-                        "same_room_as_instance_ids", "venue_type", "needs_physical_room",
+                        "same_room_as_instance_ids", "campus", "allowed_campuses",
+                        "venue_type", "needs_physical_room",
                         "time_wish_raw", "time_wish_rules", "time_wish_unmanaged",
                         "comments_raw", "comments_hints", "lessons_per_week",
                         "week_pattern", "duration_slots",
