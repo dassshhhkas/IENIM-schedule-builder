@@ -33,6 +33,8 @@ DEFAULT_CONFIG = {
     "weight_wanted_slot": 10,
     "weight_preferred_capacity": 1,
     "weight_preferred_room_type": 1,
+    # soft: аудитория не в разрешённом корпусе курса (parser `allowed_campuses`); 0 = выкл
+    "weight_preferred_campus": 8,
     # soft: предпочтение аудитории с экраном / proxy, если в requirements есть screen
     "weight_preferred_screen": 3,
     # hard-вместимость: students <= capacity * factor (1.2 = +20%)
@@ -691,6 +693,24 @@ def room_matches_preferred_type(room: dict, preferred_types: list[str] | None) -
     if room_type is None:
         return False
     return room_type in preferred_types
+
+
+def room_campus_penalty(inst: dict, room: dict, weight: int) -> int:
+    """
+    Soft-штраф, если аудитория не в разрешённом корпусе курса.
+
+    `allowed_campuses` приходит из парсера (колонка «Филиал»). Пустой список
+    или отсутствие `campus` у аудитории (старый data.json) → штрафа нет.
+    """
+    if not weight or room.get("is_virtual"):
+        return 0
+    campuses = inst.get("allowed_campuses") or []
+    if not campuses:
+        return 0
+    campus = room.get("campus")
+    if not campus:
+        return 0
+    return 0 if campus in campuses else weight
 
 
 # Общий «пустой» teacher без уникального id — нельзя оставлять как есть
@@ -1930,6 +1950,12 @@ def expand_course_instances(
                     "weeks": weeks,
                     "duration_slots": duration_slots,
                     "allowed_room_ids": allowed_room_ids,
+                    "campus": source.get("campus", course.get("campus")),
+                    "allowed_campuses": list(
+                        source.get("allowed_campuses")
+                        or course.get("allowed_campuses")
+                        or []
+                    ),
                     "same_room_as_course_id": same_room_as_course_id,
                     "time_wishes": time_wishes,
                     "time_wish_raw": time_wish_raw,
@@ -3222,6 +3248,7 @@ def solve_two_phase(
     weight_preferred_capacity = int(solver_config["weight_preferred_capacity"])
     weight_preferred_room_type = int(solver_config["weight_preferred_room_type"])
     weight_preferred_screen = int(solver_config.get("weight_preferred_screen", 0) or 0)
+    weight_preferred_campus = int(solver_config.get("weight_preferred_campus", 0) or 0)
     workers = int(solver_config["num_search_workers"])
     allow_partial = str(solver_config.get("unplaceable_instance_policy") or "strict").casefold() == "warn"
     phase1_no_domain: list[dict] = []
@@ -3642,6 +3669,7 @@ def solve_two_phase(
                     inst.get("requirements"),
                     weight_screen=weight_preferred_screen,
                 )
+                score -= room_campus_penalty(inst, room, weight_preferred_campus)
             if score:
                 obj2.append(score * var)
         if allow_partial:
@@ -4218,6 +4246,7 @@ def solve_schedule(input_json_str: str, config: dict | None = None) -> str:
     weight_preferred_capacity = int(solver_config["weight_preferred_capacity"])
     weight_preferred_room_type = int(solver_config["weight_preferred_room_type"])
     weight_preferred_screen = int(solver_config.get("weight_preferred_screen", 0) or 0)
+    weight_preferred_campus = int(solver_config.get("weight_preferred_campus", 0) or 0)
     weight_time_wish = int(solver_config.get("weight_time_wish", 8))
     weight_group_gap = int(solver_config.get("weight_group_gap", 5))
     weight_late_slot = int(solver_config.get("weight_late_slot", 2))
@@ -4550,6 +4579,7 @@ def solve_schedule(input_json_str: str, config: dict | None = None) -> str:
                         inst.get("requirements"),
                         weight_screen=weight_preferred_screen,
                     )
+                    score -= room_campus_penalty(inst, r, weight_preferred_campus)
                 if score:
                     objective_terms.append(score * var)
 
