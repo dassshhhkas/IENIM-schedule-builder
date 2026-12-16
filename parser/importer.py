@@ -58,9 +58,10 @@ class Importer:
     rooms_sheet = "Аудитории"
     courses_file = data_dir / "table.xlsx"
     desires_file = data_dir / "table3.xlsx"
-    pe_sheet = "Физ.культура"
+    pe_file = data_dir / "Физкультура 26-27.xlsx"
+    pe_sheet = "Лист1"
     pe_institute = "ИЕНиМ"
-    course_sheets = ["ХИМИКИ", "ФИНЗ", "ФИНЗ Магистры", "ЭБМ", "Тургенева 4 по выбору", "Тургенева 4"]
+    course_sheets = ["ХИМ", "ФИНЗ", "ФИНЗ Магистры", "ЭБМ", "МАТЕМАТИКИ", "МАТЕМАТИКИ (ПО ВЫБОРУ)"]
     days = ["ПОНЕДЕЛЬНИК", "ВТОРНИК", "СРЕДА", "ЧЕТВЕРГ", "ПЯТНИЦА", "СУББОТА"]
     default_group_size = 30
     fixed_course_names = {"Прикладная физическая культура (практика)"}
@@ -286,6 +287,7 @@ class Importer:
                  days: list[str] | None = None, save_path: str | PathLike | None = None,
                  desires_file: str | PathLike | None = desires_file, fixed_course_names: set[str] | None = None,
                  default_group_size: int = default_group_size,
+                 pe_file: str | PathLike = pe_file,
                  pe_sheet: str | None = pe_sheet, pe_institute: str = pe_institute,
                  config: dict | str | PathLike | None = None,
                  parse_room_occupancy: bool = False):
@@ -293,6 +295,7 @@ class Importer:
         self.rooms_sheet = rooms_sheet
         self.courses_file = courses_file
         self.desires_file = desires_file
+        self.pe_file = pe_file
         self.pe_sheet = pe_sheet
         self.pe_institute = pe_institute
         self.course_sheets = list(course_sheets) if course_sheets is not None else list(type(self).course_sheets)
@@ -3147,10 +3150,10 @@ class Importer:
         if self.pe_sheet is None:
             return {}
         try:
-            df = pd.read_excel(self.courses_file, sheet_name=self.pe_sheet, header=None)
+            df = pd.read_excel(self.pe_file, sheet_name=self.pe_sheet, header=None)
         except Exception as error:
             raise ParserValidationError(
-                f"Лист {self.pe_sheet!r} недоступен: {error}") from error
+                f"Файл {self.pe_file!r}, лист {self.pe_sheet!r} недоступен: {error}") from error
 
         header_row = None
         for row_index in range(min(30, len(df))):
@@ -3517,6 +3520,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--rooms-sheet", default=Importer.rooms_sheet,
         help=f"Имя листа аудиторий (по умолчанию {Importer.rooms_sheet!r})")
     parser.add_argument(
+        "--pe-file", dest="pe_file", type=Path,
+        default=data_dir / "Физкультура 26-27.xlsx",
+        help="Excel с расписанием физкультуры "
+             "(по умолчанию parser/tables/Физкультура 26-27.xlsx)")
+    parser.add_argument(
         "--pe-sheet", default=Importer.pe_sheet,
         help=f"Имя листа физкультуры (по умолчанию {Importer.pe_sheet!r})")
     return parser
@@ -3535,6 +3543,7 @@ def run(*args, **kwargs) -> None:
             save_path=options.save_path,
             config=options.config_file,
             parse_room_occupancy=options.parse_room_occupancy,
+            pe_file=options.pe_file,
             pe_sheet=options.pe_sheet,
         )
     importer.save_to_json(importer.parse_from_excel())
