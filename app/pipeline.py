@@ -44,7 +44,7 @@ def run_pipeline(
     rooms_bytes: bytes,
     desires_bytes: bytes,
     courses_name: str = "table.xlsx",
-    rooms_name: str = "table2.xlsx",
+    rooms_name: str = "rooms.xlsx",
     desires_name: str = "table3.xlsx",
     max_time: float = 900.0,
     strategy: str = "two_phase",

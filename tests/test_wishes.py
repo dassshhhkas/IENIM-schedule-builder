@@ -229,7 +229,7 @@ def test_exported_template_readable_by_importer(tmp_path):
     root = Path(__file__).resolve().parents[1]
     importer = Importer(
         courses_file=root / "parser" / "tables" / "table.xlsx",
-        rooms_file=root / "parser" / "tables" / "table2.xlsx",
+        rooms_file=root / "parser" / "tables" / "rooms.xlsx",
         desires_file=desires_path,
         save_path=tmp_path / "out.json",
         config=root / "parser" / "config.json",
@@ -256,7 +256,9 @@ def test_build_catalog_from_project_tables():
     root = Path(__file__).resolve().parents[1]
     courses = root / "parser" / "tables" / "table.xlsx"
     desires = root / "parser" / "tables" / "table3.xlsx"
-    rooms = root / "parser" / "tables" / "table2.xlsx"
+    rooms = root / "parser" / "tables" / "rooms.xlsx"
+    if not rooms.exists():
+        rooms = root / "parser" / "tables" / "table2.xlsx"
     if not courses.exists():
         return
     catalog = build_catalog_from_excels(
@@ -275,7 +277,7 @@ def test_free_text_time_wishes_parsed_by_parser(tmp_path):
     root = Path(__file__).resolve().parents[1]
     importer = Importer(
         courses_file=root / "parser" / "tables" / "table.xlsx",
-        rooms_file=root / "parser" / "tables" / "table2.xlsx",
+        rooms_file=root / "parser" / "tables" / "rooms.xlsx",
         desires_file=root / "parser" / "tables" / "table3.xlsx",
         save_path=tmp_path / "out.json",
         config=root / "parser" / "config.json",

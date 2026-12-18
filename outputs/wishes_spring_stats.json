@@ -1,0 +1,28 @@
+{
+  "source": "/Users/liza/Downloads/Дисциплины весна 2026-2027.xlsx",
+  "raw_rows": 878,
+  "entries": 1047,
+  "with_blocked_slots": 136,
+  "with_wanted_slots": 376,
+  "with_room": 330,
+  "with_equipment": 532,
+  "with_notes": 545,
+  "unparsed_fragments": 0,
+  "meta_stats": {
+    "room_set": 16,
+    "equipment_set": 17,
+    "morning_or_saturday": 7,
+    "notes_trimmed": 66,
+    "propagated": 0
+  },
+  "xlsx": "outputs/teacher_wishes_spring.xlsx",
+  "store": "/Users/liza/GitHub/IENIM-schedule-builder/runs/teacher_wishes_current.xlsx",
+  "review": "outputs/wishes_spring_unparsed_review.xlsx",
+  "unparsed_moved_to_notes": true,
+  "fragments_appended_now": 70,
+  "entries_touched": 69,
+  "cannot_reason_cleared": 316,
+  "unmatched_fragments": 0,
+  "sporno_label_left": 0,
+  "notes_cleaned_inline_sporno": 214
+}

@@ -251,6 +251,9 @@ def present_item(item: dict) -> dict[str, Any]:
         "lesson": title,
         "groups": _groups_text(item),
         "students": item.get("students_needed") if item.get("students_needed") is not None else "",
+        "entity_ids": [str(eid) for eid in (item.get("entity_ids") or []) if eid],
+        "course_id": _text(item.get("course_id")),
+        "raw": item,
     }
     if category == "unplaced":
         reason, advice = humanize_unplaced_reason(item)

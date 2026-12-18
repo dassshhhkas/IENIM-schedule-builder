@@ -135,7 +135,9 @@ def collect_full_names_from_tables(
     """Собрать { 'Фамилия И.О.': полное ФИО или пометку о неоднозначности } из Excel."""
     bucket: dict[str, list[tuple[str, str]]] = defaultdict(list)
     courses = courses_path or (ROOT / "parser" / "tables" / "table.xlsx")
-    rooms = rooms_path or (ROOT / "parser" / "tables" / "table2.xlsx")
+    rooms = rooms_path or (ROOT / "parser" / "tables" / "rooms.xlsx")
+    if rooms_path is None and not rooms.exists():
+        rooms = ROOT / "parser" / "tables" / "table2.xlsx"
     desires = desires_path or (ROOT / "parser" / "tables" / "table3.xlsx")
 
     if courses.exists():
@@ -164,7 +166,7 @@ def collect_full_names_from_tables(
             for row in worksheet.iter_rows(values_only=True):
                 for cell in row:
                     if isinstance(cell, str):
-                        _ingest_cell(bucket, cell, "table2.xlsx:Аудитории")
+                        _ingest_cell(bucket, cell, f"{rooms.name}:Аудитории")
         workbook.close()
 
     if desires.exists():
@@ -302,7 +304,7 @@ def rebuild_fio_map(
     path: Path | None = None,
 ) -> dict[str, str]:
     tables = collect_full_names_from_tables()
-    sources = ["parser/tables (table.xlsx, table2.xlsx, table3.xlsx)"]
+    sources = ["parser/tables (table.xlsx, rooms.xlsx, table3.xlsx)"]
     urfu: dict[str, str] = {}
     if include_urfu:
         urfu = collect_full_names_from_urfu()
@@ -322,7 +324,7 @@ def save_fio_map(
     payload = {
         "version": 1,
         "source": source
-        or "parser/tables (table.xlsx, table2.xlsx, table3.xlsx) + urfu.ru/api/personal-pages",
+        or "parser/tables (table.xlsx, rooms.xlsx, table3.xlsx) + urfu.ru/api/personal-pages",
         "teachers": [
             {"initials": initials, "full_name": full}
             for initials, full in sorted(mapping.items(), key=lambda item: item[0].casefold())

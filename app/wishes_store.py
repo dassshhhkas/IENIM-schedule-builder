@@ -18,6 +18,7 @@ from app.wishes_catalog import (
     SLOT_DISCOURAGED,
     normalize_campus,
     normalize_room_type,
+    normalize_room_campus,
     pairs_for_campus,
     soften_unjustified_blocks,
 )
@@ -87,6 +88,9 @@ def normalize_entry(raw: dict[str, Any]) -> dict[str, Any]:
         "lesson_type": lesson_type,
         "groups": list(groups),
         "fixed_room": raw.get("fixed_room") or None,
+        "room_campus": normalize_room_campus(
+            raw.get("room_campus") or raw.get("campus_room")
+        ),
         "room_type": normalize_room_type(raw.get("room_type")),
         "capacity": raw.get("capacity"),
         "equipment": equipment,

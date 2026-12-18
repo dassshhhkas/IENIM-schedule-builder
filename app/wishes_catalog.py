@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import openpyxl
+import pandas as pd
 
 from parser.importer import Importer
 
@@ -47,6 +48,12 @@ SLOT_ALLOWED = "можно"
 SLOT_OPTIONS = [SLOT_BLOCKED, SLOT_DISCOURAGED, SLOT_ALLOWED]
 CAMPUSES = {"Тургенева": 7, "Куйбышева": 6}
 DEFAULT_CAMPUS = "Тургенева"
+ROOM_CAMPUS_OPTIONS = ["Куйбышева 48", "Тургенева 4", "Без разницы"]
+ROOM_CAMPUS_LABELS = {
+    "Куйбышева 48": "Куйбышева",
+    "Тургенева 4": "Тургенева",
+    "Без разницы": "Без разницы",
+}
 CAMPUS_PAIRS = {
     "Куйбышева": PAIRS_KUYBYSHEVA,
     "Тургенева": PAIRS_TURGENEVA,
@@ -112,6 +119,26 @@ def normalize_campus(value: object) -> str:
 
 def pairs_for_campus(campus: object) -> list[int]:
     return list(CAMPUS_PAIRS[normalize_campus(campus)])
+
+
+def normalize_room_campus(value: object) -> str:
+    text = str(value or "").strip().casefold()
+    if "куйбышев" in text or text in {"к", "к-"}:
+        return "Куйбышева 48"
+    if "тургенев" in text or text in {"т", "т-"}:
+        return "Тургенева 4"
+    return "Без разницы"
+
+
+def _room_records_from_excel(path: Path) -> list[dict[str, Any]]:
+    importer = Importer(rooms_file=path)
+    frame = pd.read_excel(path, sheet_name="Аудитории", header=[0, 2])
+    records = importer._parse_rooms(frame)
+    return [
+        {"id": str(room["id"]), "room_number": str(room["room_number"]),
+         "campus": room.get("campus")}
+        for room in records
+    ]
 
 
 def empty_catalog() -> dict[str, Any]:
@@ -185,7 +212,7 @@ def build_catalog_from_excels(
     assign: dict[str, dict[tuple[str, str], set[str]]] = defaultdict(lambda: defaultdict(set))
     all_disc: set[str] = set()
     all_groups: set[str] = set()
-    all_rooms: set[str] = set()
+    all_rooms: dict[str, dict[str, Any]] = {}
 
     if courses_path and courses_path.exists():
         wb = openpyxl.load_workbook(courses_path, data_only=True, read_only=True)
@@ -279,21 +306,9 @@ def build_catalog_from_excels(
         wb.close()
 
     if rooms_path and rooms_path.exists():
-        wb = openpyxl.load_workbook(rooms_path, data_only=True, read_only=True)
-        if "Аудитории" in wb.sheetnames:
-            ws = wb["Аудитории"]
-            rows = ws.iter_rows(values_only=True)
-            try:
-                header = next(rows)
-            except StopIteration:
-                header = ()
-            for row in rows:
-                if not row or row[0] is None:
-                    continue
-                value = str(row[0]).strip()
-                if value and value.casefold() != "nan":
-                    all_rooms.add(value)
-        wb.close()
+        all_rooms.update(
+            (room["id"], room) for room in _room_records_from_excel(rooms_path)
+        )
 
     teachers: list[dict[str, Any]] = []
     for name in sorted(assign, key=str.casefold):
@@ -315,7 +330,9 @@ def build_catalog_from_excels(
     catalog["teachers"] = teachers
     catalog["disciplines"] = _unique_sorted(all_disc)
     catalog["groups"] = _unique_sorted(all_groups)
-    catalog["rooms"] = sorted(all_rooms, key=lambda value: (len(value), value))
+    catalog["rooms"] = sorted(
+        all_rooms.values(), key=lambda room: (len(room["room_number"]), room["id"])
+    )
     return catalog
 
 
@@ -378,7 +395,42 @@ def normalize_catalog(data: dict[str, Any] | None) -> dict[str, Any]:
     base["teachers"] = teachers
     base["disciplines"] = _unique_sorted(disciplines)
     base["groups"] = _unique_sorted(groups)
-    base["rooms"] = list(data.get("rooms") or [])
+    rooms: dict[str, dict[str, Any]] = {}
+    for raw_room in data.get("rooms") or []:
+        if isinstance(raw_room, dict):
+            room_id = str(raw_room.get("id") or raw_room.get("room_number") or "").strip()
+            number = str(raw_room.get("room_number") or room_id).strip()
+            campus = raw_room.get("campus")
+        else:
+            room_id = Importer._normalize_room_id(raw_room) or ""
+            number = room_id
+            campus = None
+            if room_id.startswith("К-"):
+                campus, number = "Куйбышева 48", room_id[2:]
+            elif room_id.startswith("Т-"):
+                campus, number = "Тургенева 4", room_id[2:]
+        if room_id:
+            rooms[room_id] = {"id": room_id, "room_number": number, "campus": campus}
+    # Старые JSON каталоги содержат только номера. Восстанавливаем филиалы из
+    # того же справочника, которым пользуется парсер расписания.
+    if any(room.get("campus") is None for room in rooms.values()):
+        inventory = ROOT / "parser" / "tables" / "rooms.xlsx"
+        if not inventory.exists():
+            inventory = ROOT / "parser" / "tables" / "table2.xlsx"
+        if inventory.exists():
+            try:
+                inventory_rooms = _room_records_from_excel(inventory)
+                canonical_numbers = {room["room_number"] for room in inventory_rooms}
+                for room_id, room in list(rooms.items()):
+                    if room_id == room.get("room_number") and room_id in canonical_numbers:
+                        rooms.pop(room_id, None)
+                for room in inventory_rooms:
+                    rooms[room["id"]] = room
+            except Exception:
+                pass
+    base["rooms"] = sorted(
+        rooms.values(), key=lambda room: (len(room["room_number"]), room["id"])
+    )
     if data.get("equipment"):
         base["equipment"] = data["equipment"]
     return base

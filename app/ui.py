@@ -9,12 +9,17 @@ import streamlit as st
 
 from app.pipeline import run_pipeline
 from app.report_present import build_presentation
+from app.schedule_ui import render_schedule_board
 from app.wishes_store import get_current_xlsx_bytes, load_entries
 from app.wishes_ui import (
     render_all_wishes_page,
     render_catalog_page,
     render_wishes_page,
 )
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_ROOMS_PATH = ROOT / "parser" / "tables" / "rooms.xlsx"
+LEGACY_ROOMS_PATH = ROOT / "parser" / "tables" / "table2.xlsx"
 
 st.set_page_config(
     page_title="Конструктор расписания ИЕНИМ",
@@ -39,8 +44,9 @@ page = st.sidebar.radio(
 def render_schedule_page() -> None:
     st.title("Конструктор расписания ИЕНИМ")
     st.caption(
-        "Загрузите нагрузку и аудитории. Анкету преподавателей можно подтянуть "
-        "из сохранённых пожеланий одной кнопкой."
+        "Загрузите нагрузку. Справочник аудиторий подставится сам "
+        f"({DEFAULT_ROOMS_PATH.name}), если не загрузить свой. "
+        "Анкету преподавателей можно подтянуть из сохранённых пожеланий."
     )
     schedule_notice = st.session_state.pop("schedule_notice", None)
     if schedule_notice:
@@ -54,11 +60,18 @@ def render_schedule_page() -> None:
         key="courses",
     )
     rooms_file = st.file_uploader(
-        "Аудитории и сетка слотов",
+        "Справочник аудиторий (опционально)",
         type=["xlsx"],
-        help="Обычно table2.xlsx",
+        help=(
+            f"Если не загружать — берём {DEFAULT_ROOMS_PATH.name} из проекта. "
+            "Можно подставить свой файл или legacy table2.xlsx."
+        ),
         key="rooms",
     )
+    if rooms_file is None and DEFAULT_ROOMS_PATH.exists():
+        st.caption(f"Будет использован встроенный справочник: `{DEFAULT_ROOMS_PATH}`")
+    elif rooms_file is None and LEGACY_ROOMS_PATH.exists():
+        st.caption(f"Будет использован legacy: `{LEGACY_ROOMS_PATH}`")
 
     st.markdown("**Анкета преподавателей**")
     with st.spinner("Проверяем сохранённые анкеты…", show_time=True):
@@ -164,10 +177,25 @@ def render_schedule_page() -> None:
             desires_bytes = auto_bytes
             desires_name = auto_name
 
+        rooms_bytes = None
+        rooms_name = "rooms.xlsx"
+        if rooms_file is not None:
+            rooms_bytes = rooms_file.getvalue()
+            rooms_name = rooms_file.name or "rooms.xlsx"
+        else:
+            default_rooms = (
+                DEFAULT_ROOMS_PATH
+                if DEFAULT_ROOMS_PATH.exists()
+                else LEGACY_ROOMS_PATH
+            )
+            if default_rooms.exists():
+                rooms_bytes = default_rooms.read_bytes()
+                rooms_name = default_rooms.name
+
         missing = []
         if courses_file is None:
             missing.append("нагрузка")
-        if rooms_file is None:
+        if rooms_bytes is None:
             missing.append("аудитории")
         if desires_bytes is None:
             missing.append("анкета")
@@ -194,10 +222,10 @@ def render_schedule_page() -> None:
             try:
                 outcome = run_pipeline(
                     courses_bytes=courses_file.getvalue(),
-                    rooms_bytes=rooms_file.getvalue(),
+                    rooms_bytes=rooms_bytes,
                     desires_bytes=desires_bytes,
                     courses_name=courses_file.name or "table.xlsx",
-                    rooms_name=rooms_file.name or "table2.xlsx",
+                    rooms_name=rooms_name,
                     desires_name=desires_name,
                     max_time=float(max_time),
                     strategy=strategy,
@@ -205,6 +233,19 @@ def render_schedule_page() -> None:
                     on_status=on_status,
                 )
                 st.session_state["last_run"] = outcome
+                # сброс доски правок при новом прогоне
+                for key in (
+                    "board_run_id",
+                    "board_result",
+                    "board_baseline",
+                    "board_selected_id",
+                    "board_highlight_ids",
+                    "board_mode",
+                    "board_pending_unplaced",
+                    "board_target_day",
+                    "board_target_slot",
+                ):
+                    st.session_state.pop(key, None)
                 st.session_state["schedule_notice"] = (
                     "Входные файлы и отчёт сохранены в папке прогона: "
                     f"{outcome['run_dir']}"
@@ -320,6 +361,8 @@ def render_schedule_page() -> None:
             "В Excel: листы «Сводка», «Расписание», «Непоставленные», «Замечания». "
             f"Копия прогона: {meta['paths']['run_dir']}"
         )
+
+        render_schedule_board(outcome)
 
 
 if page == "Собрать расписание":

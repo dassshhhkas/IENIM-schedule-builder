@@ -54,7 +54,7 @@ class Importer:
 
     data_dir = Path(__file__).resolve().parent / "tables"
     config_file = Path(__file__).resolve().parent / "config.json"
-    rooms_file = data_dir / "table2.xlsx"
+    rooms_file = data_dir / "rooms.xlsx"
     rooms_sheet = "Аудитории"
     courses_file = data_dir / "table.xlsx"
     desires_file = data_dir / "table3.xlsx"
@@ -63,6 +63,15 @@ class Importer:
     pe_institute = "ИЕНиМ"
     course_sheets = ["ХИМ", "ФИНЗ", "ФИНЗ Магистры", "ЭБМ", "МАТЕМАТИКИ", "МАТЕМАТИКИ (ПО ВЫБОРУ)"]
     days = ["ПОНЕДЕЛЬНИК", "ВТОРНИК", "СРЕДА", "ЧЕТВЕРГ", "ПЯТНИЦА", "СУББОТА"]
+    # Стандартная сетка пар ИЕНиМ — для rooms.xlsx без колонок занятости.
+    default_slot_times = [
+        "09:00-10:35",
+        "10:50-12:25",
+        "13:10-14:45",
+        "15:00-16:35",
+        "16:50-18:25",
+        "18:40-20:15",
+    ]
     default_group_size = 30
     fixed_course_names = {"Прикладная физическая культура (практика)"}
 
@@ -425,11 +434,23 @@ class Importer:
         return value
 
     def _parse_time_slots(self, rooms: pd.DataFrame) -> list[dict]:
-        slots = []
+        """Слоты из колонок дней листа аудиторий либо стандартная сетка 6 пар."""
+        level0 = set(rooms.columns.get_level_values(0)) if isinstance(
+            rooms.columns, pd.MultiIndex) else set(rooms.columns)
+        has_days = all(day in level0 for day in self.days)
+        slots: list[dict] = []
         for day in self.days:
-            for slot_index, time in enumerate(rooms[day].columns, start=1):
-                slots.append({"id": len(slots) + 1, "day": day.capitalize(),
-                              "slot_index": slot_index, "time": str(time)})
+            if has_days:
+                times = [str(time) for time in rooms[day].columns]
+            else:
+                times = list(self.default_slot_times)
+            for slot_index, time in enumerate(times, start=1):
+                slots.append({
+                    "id": len(slots) + 1,
+                    "day": day.capitalize(),
+                    "slot_index": slot_index,
+                    "time": time,
+                })
         return slots
 
     def _room_id_column(self, rooms_df: pd.DataFrame):
@@ -472,7 +493,11 @@ class Importer:
             if room_id not in room_ids:
                 unknown_rooms.add(room_id)
                 continue
+            level0 = set(rooms_df.columns.get_level_values(0)) if isinstance(
+                rooms_df.columns, pd.MultiIndex) else set(rooms_df.columns)
             for day in self.days:
+                if day not in level0:
+                    continue
                 for slot_index, time in enumerate(rooms_df[day].columns, start=1):
                     value = row.get((day, time))
                     if pd.isna(value) or not str(value).strip() \
@@ -585,7 +610,9 @@ class Importer:
         if not text or text.lower() == "nan":
             return None
         text = re.sub(r"^(\d+)\.0$", r"\1", text)
-        return re.sub(r"\s+", "", text)
+        text = re.sub(r"\s+", "", text)
+        # Номера 266/1, 266/2 и 266/3 — части одной аудитории 266.
+        return re.sub(r"/[123]$", "", text)
 
     def _normalize_room_type(self, value: object) -> str | None:
         """Normalize the raw "Вид" value without interpreting its meaning."""
@@ -3499,9 +3526,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Excel с нагрузкой (по умолчанию parser/tables/table.xlsx)")
     parser.add_argument(
         "--rooms", "--reference", dest="rooms_file", type=Path,
-        default=data_dir / "table2.xlsx",
-        help="Excel с каталогом аудиторий, сеткой слотов и эталонной занятостью "
-             "(по умолчанию parser/tables/table2.xlsx)")
+        default=data_dir / "rooms.xlsx",
+        help="Excel со справочником аудиторий (универсальный inventory, "
+             "по умолчанию parser/tables/rooms.xlsx; legacy: table2.xlsx)")
     parser.add_argument(
         "--desires", dest="desires_file", type=Path,
         default=data_dir / "table3.xlsx",

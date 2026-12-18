@@ -48,6 +48,7 @@ EQUIPMENT_HEADERS = [
 ]
 
 META_HEADERS = [
+    "Филиал аудитории",
     "Вид аудитории",
     "Вместимость",
     "Другие комментарии",
@@ -277,6 +278,7 @@ def wish_entry_to_row(entry: dict[str, Any], headers: list[str]) -> list[Any]:
     values["Тип дисциплины"] = entry.get("lesson_type")
     values["Укажите группы, у которых вы ведете эту дисциплину"] = _groups_text(entry)
     values["Аудитория"] = entry.get("fixed_room") or None
+    values["Филиал аудитории"] = entry.get("room_campus") or None
     room_type = entry.get("room_type")
     if room_type and room_type != "без разницы":
         normalized_room_type = normalize_room_type(room_type)
@@ -390,6 +392,7 @@ def _fill_anketa(sheet: Worksheet, entries: list[dict[str, Any]]) -> None:
             "Тип занятия": entry.get("lesson_type"),
             "Группы": _groups_text(entry),
             "Закреплённая аудитория": entry.get("fixed_room") or None,
+            "Филиал аудитории": entry.get("room_campus") or None,
             "Вид аудитории": (
                 ROOM_TYPE_LABELS.get(
                     normalize_room_type(entry.get("room_type")),
@@ -593,6 +596,7 @@ def _export_fallback_workbook(entries: list[dict[str, Any]]) -> bytes:
         "Тип занятия",
         "Группы",
         "Закреплённая аудитория",
+        "Филиал аудитории",
         "Вид аудитории",
         "Мин. вместимость",
         *ANKETA_EQUIPMENT_COLUMNS.values(),

@@ -18,6 +18,8 @@ from app.wishes_catalog import (
     LESSON_TYPES,
     PAIRS,
     ROOM_TYPES,
+    ROOM_CAMPUS_OPTIONS,
+    ROOM_CAMPUS_LABELS,
     ROOT,
     SLOT_BLOCKED,
     SLOT_DISPLAY_OPTIONS,
@@ -35,6 +37,7 @@ from app.wishes_catalog import (
     normalize_campus,
     normalize_lesson_type,
     normalize_room_type,
+    normalize_room_campus,
     room_type_label,
     soften_unjustified_blocks,
     pairs_for_campus,
@@ -271,6 +274,7 @@ def _load_context_into_form(
         st.session_state["wish_defaults"] = {
             "groups": list(saved.get("groups") or default_groups),
             "fixed_room": room_defaults.get("fixed_room") or "",
+            "room_campus": room_defaults.get("room_campus") or "Без разницы",
             "room_type": room_defaults.get("room_type") or "без разницы",
             "capacity": int(room_defaults.get("capacity") or 0),
             "equipment": _equipment_labels_from_codes(list(room_defaults.get("equipment") or [])),
@@ -302,6 +306,7 @@ def _load_context_into_form(
         st.session_state["wish_defaults"] = {
             "groups": list(draft.get("groups") or default_groups),
             "fixed_room": room_defaults.get("fixed_room") or "",
+            "room_campus": room_defaults.get("room_campus") or "Без разницы",
             "room_type": room_defaults.get("room_type") or "без разницы",
             "capacity": int(room_defaults.get("capacity") or 0),
             "equipment": _equipment_labels_from_codes(list(room_defaults.get("equipment") or [])),
@@ -319,6 +324,7 @@ def _load_context_into_form(
         st.session_state["wish_defaults"] = {
             "groups": list(default_groups),
             "fixed_room": "",
+            "room_campus": "Без разницы",
             "room_type": "без разницы",
             "capacity": 0,
             "equipment": [],
@@ -632,19 +638,62 @@ def render_wishes_page() -> None:
                 "Указанные ниже значения применятся к выбранным дисциплинам "
                 "согласно области применения."
             )
+        room_campus_default = normalize_room_campus(defaults.get("room_campus"))
+        room_campus = st.selectbox(
+            "Филиал аудитории",
+            options=ROOM_CAMPUS_OPTIONS,
+            index=ROOM_CAMPUS_OPTIONS.index(room_campus_default),
+            format_func=lambda value: ROOM_CAMPUS_LABELS[value],
+            key=f"wish_room_campus_{form_key}",
+            help="Для «Без разницы» будут доступны аудитории обоих филиалов.",
+        )
         room_targets = _choose_preference_targets(
             selected_assignments,
             section="room",
             preference_title="пожелания по аудитории",
         )
-        room_options = [""] + list(catalog.get("rooms") or [])
+        all_rooms = catalog.get("rooms") or []
+        normalized_rooms = [
+            room if isinstance(room, dict)
+            else {"id": str(room), "room_number": str(room), "campus": None}
+            for room in all_rooms
+        ]
+        visible_rooms = [
+            room for room in normalized_rooms
+            if room_campus == "Без разницы"
+            or normalize_room_campus(room.get("campus")) == room_campus
+        ]
+        room_labels = {}
+        room_by_id = {}
+        room_options = [""]
+        for room in visible_rooms:
+            room_id = str(room.get("id") or room.get("room_number") or "")
+            number = str(room.get("room_number") or room_id)
+            campus = normalize_room_campus(room.get("campus"))
+            label = number
+            if room_campus == "Без разницы" and campus != "Без разницы":
+                label = f"{number} ({ROOM_CAMPUS_LABELS[campus]})"
+            room_labels[room_id] = label
+            room_by_id[room_id] = room
+            room_options.append(room_id)
         fixed_default = defaults.get("fixed_room") or ""
+        if fixed_default not in room_options:
+            matches = [
+                room_id for room_id in room_options[1:]
+                if room_labels.get(room_id) == str(fixed_default)
+                or room_by_id[room_id].get("room_number") == str(fixed_default)
+            ]
+            fixed_default = matches[0] if len(matches) == 1 else ""
+        fixed_key = f"wish_room_{form_key}"
+        if st.session_state.get(fixed_key) not in room_options:
+            st.session_state.pop(fixed_key, None)
         fixed_index = room_options.index(fixed_default) if fixed_default in room_options else 0
         fixed_room = st.selectbox(
             "Закреплённая аудитория",
             options=room_options,
             index=fixed_index,
-            key=f"wish_room_{form_key}",
+            key=fixed_key,
+            format_func=lambda value: room_labels.get(value, value) if value else "Без закреплённой аудитории",
             help="Только если без конкретной аудитории никак",
         )
         room_type_default = normalize_room_type(
@@ -688,6 +737,7 @@ def render_wishes_page() -> None:
             else:
                 room_values = {
                     "fixed_room": fixed_room or None,
+                    "room_campus": room_campus,
                     "room_type": room_type,
                     "capacity": int(capacity) if capacity else None,
                     "equipment": [
@@ -1105,6 +1155,7 @@ def render_wishes_page() -> None:
                         "lesson_type": assignment["lesson_type"],
                         "groups": item_groups,
                         "fixed_room": room_values.get("fixed_room"),
+                        "room_campus": room_values.get("room_campus") or "Без разницы",
                         "room_type": room_values.get("room_type") or "без разницы",
                         "capacity": room_values.get("capacity"),
                         "equipment": list(room_values.get("equipment") or []),
@@ -1283,7 +1334,7 @@ def render_catalog_page() -> None:
             key="catalog_desires",
         )
         rooms_file = st.file_uploader(
-            "Аудитории (table2.xlsx), опционально",
+            "Справочник аудиторий (rooms.xlsx), опционально",
             type=["xlsx"],
             key="catalog_rooms",
         )
@@ -1302,7 +1353,7 @@ def render_catalog_page() -> None:
                     desires_path = tmp / "table3.xlsx"
                     desires_path.write_bytes(desires_file.getvalue())
                 if rooms_file is not None:
-                    rooms_path = tmp / "table2.xlsx"
+                    rooms_path = tmp / "rooms.xlsx"
                     rooms_path.write_bytes(rooms_file.getvalue())
                 with st.spinner("Читаем Excel и собираем каталог…", show_time=True):
                     built = build_catalog_from_excels(
@@ -1466,10 +1517,11 @@ def _merge_catalogs(base: dict[str, Any], incoming: dict[str, Any]) -> dict[str,
             set(base.get("groups") or []) | set(incoming.get("groups") or []),
             key=str.casefold,
         ),
-        "rooms": sorted(
-            set(base.get("rooms") or []) | set(incoming.get("rooms") or []),
-            key=lambda value: (len(value), value),
-        ),
+        "rooms": list({
+            str(room.get("id") if isinstance(room, dict) else room): room
+            for source in (base, incoming)
+            for room in (source.get("rooms") or [])
+        }.values()),
         "lesson_types": list(LESSON_TYPES),
         "room_types": list(ROOM_TYPES),
         "days": list(DAYS),
